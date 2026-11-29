@@ -1,0 +1,26 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+
+# Build / Distribution artifacts
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Editor & backup files
+*.swp
+*.swo
+*~
+*.bak
+
+# Test & runtime caches
+.pytest_cache/
+*.log
