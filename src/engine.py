@@ -6,6 +6,7 @@ import signal
 import fnmatch
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from src.scanner import scan_target, open_file_safely
+from src.ignore import find_git_root
 from src.stream import search_stream
 from src.terminal import is_interactive, format_text_match, format_hex_match, colorize
 import config
@@ -44,10 +45,26 @@ def scan_file_worker(task):
 
     if invert:
         if len(hits) == 0:
-            return path, [(0, b"", (0, "", 0, 0, [], []))]
+            return path, [(0, b"", (0, "", 0, 0, [], [], None))]
         return path, []
 
     return path, hits
+
+def count_emittable_hits(hits: list, mode: str, is_offset: bool, start_idx: int = 0) -> int:
+    if mode == "hex" or is_offset:
+        return len(hits) - start_idx
+    count = 0
+    last_line = -1
+    last_offset = -1000
+    for offset, _, ctx_info in hits[start_idx:]:
+        line_no = ctx_info[0]
+        if line_no > 0:
+            if line_no == last_line and (offset - last_offset) < 120:
+                continue
+            last_line = line_no
+            last_offset = offset
+        count += 1
+    return count
 
 def prompt_slow_step(matches_found: int, chunk_limit: int, remaining_known: int = None) -> bool:
     if not is_interactive():
@@ -86,22 +103,20 @@ def kill_executor_cleanly(executor):
 
 def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                         extensions, inc_files, exc_files, inc_dirs, exc_dirs,
-                        min_size, max_size, dot_files, is_name_search_only):
+                        min_size, max_size, dot_files, is_name_search_only,
+                        respect_ignore_files=True):
     start_time = time.time()
     last_log_time = start_time
     matches_found = 0
     total_files_scanned = 0
     matched_dirs = set()
 
-    def emit_file_results(f_path: str, hits: list, pending_futures=None) -> bool:
-        """Unified output handler for ALL execution paths (parallel, serial, and tail batches).
-        Returns True to continue, False to halt execution immediately."""
+    def emit_file_results(f_path: str, hits: list, pending_futures=None, is_final_batch: bool = False) -> tuple[bool, bool]:
         nonlocal matches_found
 
         if not hits:
-            return True
+            return True, False
 
-        # Directory-as-match (-d without -f)
         if args.dirs and not args.files:
             parent_dir = os.path.dirname(f_path)
             if parent_dir not in matched_dirs:
@@ -109,51 +124,54 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                 matches_found += 1
                 if not args.count:
                     if args.json:
-                        sys.stdout.write(json.dumps({"type": "dir", "path": parent_dir}) + "\n")
+                        sys.stdout.write(json.dumps({"type": "dir", "match_type": "exact", "path": parent_dir, "triggered_by": f_path}) + "\n")
                     else:
                         sys.stdout.write(f"{parent_dir}/\n")
                     sys.stdout.flush()
                 if args.slow and matches_found % args.max_matches == 0:
-                    rem = len(pending_futures) if (pending_futures is not None and all(f.done() for f in pending_futures)) else None
+                    rem = None
+                    if is_final_batch and pending_futures is not None and all(f.done() for f in pending_futures):
+                        rem = len(set(os.path.dirname(f.result()[0]) for f in pending_futures if f.result()[1]) - matched_dirs)
                     if not prompt_slow_step(matches_found, args.max_matches, rem):
-                        return False
+                        return False, False
                 elif not args.all and not args.slow and matches_found >= args.max_matches:
-                    return False
-            return True
+                    return False, True
+            return True, False
 
-        # Inverted Match (-V)
         if args.invert:
             matches_found += 1
             if not args.count:
                 if args.json:
-                    sys.stdout.write(json.dumps({"type": "file", "path": f_path}) + "\n")
+                    sys.stdout.write(json.dumps({"type": "file", "match_type": "invert", "path": f_path}) + "\n")
                 else:
                     sys.stdout.write(f"{f_path}\n")
                 sys.stdout.flush()
             if args.slow and matches_found % args.max_matches == 0:
-                rem = len(pending_futures) if (pending_futures is not None and all(f.done() for f in pending_futures)) else None
+                rem = None
+                if is_final_batch and pending_futures is not None and all(f.done() for f in pending_futures):
+                    rem = sum(1 for f in pending_futures if len(f.result()[1]) > 0)
                 if not prompt_slow_step(matches_found, args.max_matches, rem):
-                    return False
+                    return False, False
             elif not args.all and not args.slow and matches_found >= args.max_matches:
-                return False
-            return True
+                return False, True
+            return True, False
 
-        # Union Mode (-f -d)
         if args.dirs and args.files:
             parent_dir = os.path.dirname(f_path)
             if parent_dir not in matched_dirs:
                 matched_dirs.add(parent_dir)
-                if not args.count and not args.json and not args.quiet:
-                    sys.stdout.write(colorize(f"[DIR]  {parent_dir}/\n", config.HINT_COLOR, args.color, args.no_color))
+                if not args.count and not args.quiet:
+                    if args.json:
+                        sys.stdout.write(json.dumps({"type": "dir", "match_type": "exact", "path": parent_dir, "triggered_by": f_path}) + "\n")
+                    else:
+                        sys.stdout.write(colorize(f"[DIR]  {parent_dir}/\n", config.HINT_COLOR, args.color, args.no_color))
 
         last_line = -1
         last_offset = -1000
 
         for idx, (offset, matched_data, ctx_info) in enumerate(hits):
-            line_no, line_text, col_s, col_e, ctx_b, ctx_a = ctx_info
+            line_no, line_text, col_s, col_e, ctx_b, ctx_a, h_meta = ctx_info
 
-            # Smart Proximity Deduplication:
-            # Skip duplicate prints on normal short lines, but allow distant hits on 1-line huge JSON files!
             if mode != "hex" and not args.offset and line_no > 0:
                 if line_no == last_line and (offset - last_offset) < 120:
                     continue
@@ -164,11 +182,19 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
             if not args.count:
                 if args.json:
                     rec = {
+                        "type": "match",
+                        "match_type": "heuristic" if h_meta else "exact",
                         "path": f_path,
-                        "line": line_no,
+                        "line": line_no if mode != "hex" else None,
                         "offset": offset,
                         "match": matched_data.hex() if mode == "hex" else matched_data.decode('utf-8', errors='replace')
                     }
+                    if h_meta:
+                        rec["heuristic_matched_bytes"] = h_meta["matched"]
+                        rec["heuristic_total_bytes"] = h_meta["total"]
+                    if args.context > 0 and mode != "hex":
+                        rec["context_before"] = ctx_b
+                        rec["context_after"] = ctx_a
                     sys.stdout.write(json.dumps(rec) + "\n")
                 elif mode == "hex":
                     sys.stdout.write(format_hex_match(f_path, offset, matched_data.hex(), args.color, args.no_color, quiet=args.quiet) + "\n")
@@ -185,17 +211,18 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
 
             if args.slow and matches_found % args.max_matches == 0:
                 rem = None
-                if pending_futures is not None and all(f.done() for f in pending_futures):
-                    rem = sum(len(f.result()[1]) for f in pending_futures) + (len(hits) - (idx + 1))
+                if is_final_batch and pending_futures is not None and all(f.done() for f in pending_futures):
+                    rem_queue = sum(count_emittable_hits(f.result()[1], mode, args.offset) for f in pending_futures)
+                    rem_cur = count_emittable_hits(hits, mode, args.offset, idx + 1)
+                    rem = rem_queue + rem_cur
                 if not prompt_slow_step(matches_found, args.max_matches, rem):
-                    return False
+                    return False, False
 
             if not args.all and not args.slow and matches_found >= args.max_matches:
-                return False
+                return False, True
 
-        return True
+        return True, False
 
-    # Standard Input (-)
     if root_dir == "-":
         if args.verbose:
             log_verbose("Reading payload from standard input (<stdin>)...")
@@ -203,8 +230,8 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
             sys.stdin.fileno(), mode, compiled, raw_bytes, overlap_len,
             True, args.heuristic, args.heuristic_min_len, args.case_sensitive, args.context
         ))
-        emit_file_results("<stdin>", hits)
-        return matches_found, 1
+        _, halted_by_cap = emit_file_results("<stdin>", hits, is_final_batch=True)
+        return matches_found, 1, halted_by_cap
 
     threads = args.threads
     if threads == 'auto':
@@ -216,7 +243,13 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
             worker_count = 1
 
     if args.verbose:
-        log_verbose(f"Scanning target: {os.path.abspath(root_dir)} (Workers: {worker_count}, Mode: {'name' if is_name_search_only else mode})")
+        git_info = ""
+        if respect_ignore_files:
+            g_root = find_git_root(root_dir)
+            git_info = f", Gitignore: {g_root}" if g_root else ", Gitignore: off (no .git)"
+        else:
+            git_info = ", Gitignore: disabled"
+        log_verbose(f"Scanning target: {os.path.abspath(root_dir)} (Workers: {worker_count}, Mode: {'name' if is_name_search_only else mode}{git_info})")
 
     batch_size = 64
     batch_tasks = []
@@ -226,7 +259,8 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
         for entry_type, path, name, fsize in scan_target(
             root_dir, args.recursive, args.nest, dot_files,
             inc_files, exc_files, inc_dirs, exc_dirs,
-            extensions, min_size, max_size, args.one_file_system
+            extensions, min_size, max_size, args.one_file_system,
+            respect_ignore_files=respect_ignore_files
         ):
             now = time.time()
             if args.verbose and (now - last_log_time >= 1.0):
@@ -241,13 +275,16 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                     if matches_filename(name, args.pattern):
                         matches_found += 1
                         if not args.count:
-                            sys.stdout.write(f"{path}/\n")
+                            if args.json:
+                                sys.stdout.write(json.dumps({"type": "dir", "match_type": "name", "path": path}) + "\n")
+                            else:
+                                sys.stdout.write(f"{path}/\n")
                             sys.stdout.flush()
                         if args.slow and matches_found % args.max_matches == 0:
                             if not prompt_slow_step(matches_found, args.max_matches):
-                                return matches_found, total_files_scanned
+                                return matches_found, total_files_scanned, False
                         elif not args.all and not args.slow and matches_found >= args.max_matches:
-                            return matches_found, total_files_scanned
+                            return matches_found, total_files_scanned, True
                 continue
 
             total_files_scanned += 1
@@ -256,13 +293,16 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                 if (args.files or not args.dirs) and matches_filename(name, args.pattern):
                     matches_found += 1
                     if not args.count:
-                        sys.stdout.write(f"{path}\n")
+                        if args.json:
+                            sys.stdout.write(json.dumps({"type": "file", "match_type": "name", "path": path}) + "\n")
+                        else:
+                            sys.stdout.write(f"{path}\n")
                         sys.stdout.flush()
                     if args.slow and matches_found % args.max_matches == 0:
                         if not prompt_slow_step(matches_found, args.max_matches):
-                            return matches_found, total_files_scanned
+                            return matches_found, total_files_scanned, False
                     elif not args.all and not args.slow and matches_found >= args.max_matches:
-                        return matches_found, total_files_scanned
+                        return matches_found, total_files_scanned, True
                 continue
 
             batch_tasks.append((
@@ -273,7 +313,6 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
 
             if len(batch_tasks) >= batch_size:
                 if worker_count > 1 and executor is None:
-                    # Lazy initialize pool ONLY when we actually have a multi-file workload
                     executor = ProcessPoolExecutor(max_workers=worker_count, initializer=worker_init)
 
                 if executor:
@@ -282,33 +321,39 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                     for fut in as_completed(futures):
                         pending.remove(fut)
                         f_path, hits = fut.result()
-                        if not emit_file_results(f_path, hits, pending):
+                        cont, halted_by_cap = emit_file_results(f_path, hits, pending, is_final_batch=False)
+                        if not cont:
                             kill_executor_cleanly(executor)
-                            return matches_found, total_files_scanned
+                            return matches_found, total_files_scanned, halted_by_cap
                 else:
                     for t in batch_tasks:
                         f_path, hits = scan_file_worker(t)
-                        if not emit_file_results(f_path, hits):
-                            return matches_found, total_files_scanned
+                        cont, halted_by_cap = emit_file_results(f_path, hits, is_final_batch=False)
+                        if not cont:
+                            return matches_found, total_files_scanned, halted_by_cap
 
                 batch_tasks = []
 
-        # Process final batch (works identically for 1 file or 50 leftover files!)
         if batch_tasks:
+            if worker_count > 1 and len(batch_tasks) > 5 and executor is None:
+                executor = ProcessPoolExecutor(max_workers=worker_count, initializer=worker_init)
+
             if executor:
                 futures = [executor.submit(scan_file_worker, t) for t in batch_tasks]
                 pending = set(futures)
                 for fut in as_completed(futures):
                     pending.remove(fut)
                     f_path, hits = fut.result()
-                    if not emit_file_results(f_path, hits, pending):
+                    cont, halted_by_cap = emit_file_results(f_path, hits, pending, is_final_batch=True)
+                    if not cont:
                         kill_executor_cleanly(executor)
-                        return matches_found, total_files_scanned
+                        return matches_found, total_files_scanned, halted_by_cap
             else:
                 for t in batch_tasks:
                     f_path, hits = scan_file_worker(t)
-                    if not emit_file_results(f_path, hits):
-                        return matches_found, total_files_scanned
+                    cont, halted_by_cap = emit_file_results(f_path, hits, is_final_batch=True)
+                    if not cont:
+                        return matches_found, total_files_scanned, halted_by_cap
 
     except KeyboardInterrupt:
         kill_executor_cleanly(executor)
@@ -324,4 +369,4 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
     if args.slow and is_interactive() and matches_found > 0:
         sys.stdout.write(f"\n{colorize('[--slow]', config.HINT_COLOR)} All {matches_found} matches shown. Done!\n")
 
-    return matches_found, total_files_scanned
+    return matches_found, total_files_scanned, False

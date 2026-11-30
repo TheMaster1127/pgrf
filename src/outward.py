@@ -4,7 +4,6 @@ from src.terminal import is_interactive, colorize
 import config
 
 def get_friendly_path(target: str) -> str:
-    """Converts absolute path to clean relative path like ./, ../, or folder name."""
     cwd = os.getcwd()
     abs_target = os.path.abspath(target)
     if abs_target == cwd:
@@ -30,7 +29,7 @@ def has_subdirectories(path: str, dot_files: bool = False) -> bool:
     return False
 
 def prompt_file_to_folder(file_path: str) -> str | None:
-    """When a single file has 0 matches, ask to search the containing folder."""
+    """Single file -> containing folder ([Y/n])."""
     if not is_interactive():
         return None
     parent = os.path.dirname(os.path.abspath(file_path))
@@ -50,7 +49,7 @@ def prompt_file_to_folder(file_path: str) -> str | None:
         return None
 
 def prompt_inward_step(current_path: str) -> bool:
-    """Asks user to search deeper into subdirectories (inward)."""
+    """Current folder -> subfolders ([Y/n])."""
     if not is_interactive():
         return False
     folder_display = get_friendly_path(current_path)
@@ -68,7 +67,7 @@ def prompt_inward_step(current_path: str) -> bool:
         return False
 
 def prompt_outward_step(current_path: str) -> str | None:
-    """Asks user to expand search outward into parent directory (../)."""
+    """Parent directory escalation ([y/N] to protect against accidental broad scans)."""
     if not is_interactive():
         return None
 
@@ -82,14 +81,14 @@ def prompt_outward_step(current_path: str) -> str | None:
     parent_name = os.path.basename(parent) or parent
     prompt_msg = (
         f"\nNo matches found in {get_friendly_path(current_path)}\n"
-        f"{colorize('[?]', config.HINT_COLOR)} Search parent folder ({parent_display} - {parent_name})? [Y/n] "
+        f"{colorize('[?]', config.HINT_COLOR)} Search parent folder ({parent_display} - {parent_name})? [y/N] "
     )
 
     try:
         sys.stdout.write(prompt_msg)
         sys.stdout.flush()
         choice = sys.stdin.readline().strip().lower()
-        if choice in ("", "y", "yes"):
+        if choice in ("y", "yes"):
             return parent
         return None
     except (KeyboardInterrupt, EOFError):

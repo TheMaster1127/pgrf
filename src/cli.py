@@ -9,13 +9,15 @@ def print_quick_help():
 
 {colorize("Usage:", config.HINT_COLOR)}
   pgrf [OPTIONS] <PATTERN> [PATH...]
-  pgrf -f|-d [OPTIONS] <PATTERN> [PATH...]
+  pgrf -f|-d [OPTIONS] [PATTERN] [PATH...]
 
 {colorize("Search & Payload Layer:", config.HINT_COLOR)}
   -s, --string            Literal text search (default, case-insensitive)
   -S, --case-sensitive    Force strict case-sensitive matching
+  -I, --ignore-case       Force case-insensitive matching (overrides config.py)
   -h, --hex               Search raw hex bytes (e.g. "0x7F 45", "DEADBEEF")
-  -re, -e, -E             Python regular expression search
+  -re, -e, -E             Python regular expression search (multiline by default)
+  --dotall                Allow '.' in regex to match newlines
   -H, -fh                 Heuristic search (recovers partial surviving bytes)
 
 {colorize("Target Layer (What to emit):", config.HINT_COLOR)}
@@ -28,6 +30,8 @@ def print_quick_help():
   --nest <INT>            Max recursion depth (e.g. --nest 2)
   --dot                   Include hidden files & directories
   --no-dot                Ignore hidden files & directories (default)
+  --gitignore             Respect .gitignore & .git/info/exclude (default inside git repos)
+  --no-gitignore          Ignore .gitignore rules and scan repo files raw
   -xdev                   Do not cross filesystem mount boundaries
 
 {colorize("Filtering & Pruning Layer:", config.HINT_COLOR)}
@@ -42,7 +46,7 @@ def print_quick_help():
   -V, --invert            Invert match (find files that do NOT contain pattern)
 
 {colorize("Limit & Paging Layer:", config.HINT_COLOR)}
-  -m, --max <INT>         Stop after INT matches (default: 20)
+  -m, --max <INT>         Stop after INT matches (default: 20 in terminal; unlimited in pipes)
   -a, --all               Show all matches (no limit)
   --slow                  Step through matches 20-by-20 interactively
   -j, --threads <INT>     Set worker threads (default: auto)
@@ -72,11 +76,13 @@ def build_parser():
     parser.add_argument("pattern", nargs="?", default=None)
     parser.add_argument("paths", nargs="*", default=[])
 
-    # Case Sensitivity: Default is Case-Insensitive, -S forces sensitive
+    # Payload & Case Sensitivity
     parser.add_argument("-S", "--case-sensitive", action="store_true", dest="case_sensitive")
+    parser.add_argument("-I", "--ignore-case", action="store_true", dest="ignore_case")
     parser.add_argument("-s", "--string", action="store_true")
     parser.add_argument("-h", "--hex", action="store_true")
     parser.add_argument("-re", "--re", "-e", "-E", "--regex", action="store_true", dest="regex")
+    parser.add_argument("--dotall", action="store_true")
     parser.add_argument("-H", "-fh", "--heuristic", action="store_true")
     parser.add_argument("--heuristic-min-len", type=int, default=config.DEFAULT_HEURISTIC_MIN_LEN)
 
@@ -89,6 +95,8 @@ def build_parser():
     parser.add_argument("--nest", "--max-depth", type=int, default=0, dest="nest")
     parser.add_argument("--dot", action="store_true")
     parser.add_argument("--no-dot", action="store_true")
+    parser.add_argument("--gitignore", action="store_true", dest="opt_gitignore")
+    parser.add_argument("--no-gitignore", action="store_true", dest="opt_no_gitignore")
     parser.add_argument("-xdev", "--one-file-system", action="store_true")
 
     # Filters
@@ -103,7 +111,7 @@ def build_parser():
     parser.add_argument("-V", "--invert", action="store_true")
 
     # Flow & Limits
-    parser.add_argument("-m", "--max", type=int, default=config.DEFAULT_MAX_MATCHES, dest="max_matches")
+    parser.add_argument("-m", "--max", type=int, default=None, dest="max_matches")
     parser.add_argument("-a", "--all", action="store_true")
     parser.add_argument("--slow", action="store_true")
     parser.add_argument("-j", "--threads", default=config.THREADS)

@@ -3,13 +3,34 @@ from src.matcher import is_binary_buffer
 from src.heuristic import find_heuristic_matches
 import config
 
+def snap_utf8_bounds(buf: bytes, win_start: int, win_end: int, line_start: int, line_end: int, idx: int, match_end: int):
+    """Prevents ±512 window slicing from cutting mid-UTF-8 codepoint at outer edges."""
+    if win_start > line_start:
+        for _ in range(3):
+            if win_start < idx and (buf[win_start] & 0xC0) == 0x80:
+                win_start += 1
+            else:
+                break
+
+    if win_end < line_end:
+        pos = win_end - 1
+        cont = 0
+        while pos >= match_end and cont < 3 and (buf[pos] & 0xC0) == 0x80:
+            pos -= 1
+            cont += 1
+        if pos >= match_end:
+            lead = buf[pos]
+            if (lead & 0x80) != 0:
+                expected = 2 if (lead & 0xE0) == 0xC0 else (3 if (lead & 0xF0) == 0xE0 else (4 if (lead & 0xF8) == 0xF0 else 1))
+                if (win_end - pos) < expected:
+                    win_end = pos
+
+    return win_start, win_end
+
 def build_text_window(buf: bytes, idx: int, m_len: int, line_start: int, line_end: int):
-    """
-    Decodes a bounded ±512 byte window around the match (so 50MB 1-line JSON files don't
-    decode 1MB per hit) and computes exact UTF-8 character coordinates for highlighting.
-    """
     win_start = max(line_start, idx - 512)
     win_end = min(line_end, idx + m_len + 512)
+    win_start, win_end = snap_utf8_bounds(buf, win_start, win_end, line_start, line_end, idx, idx + m_len)
 
     prefix_ellipsis = "…" if win_start > line_start else ""
     suffix_ellipsis = "…" if win_end < line_end else ""
@@ -97,7 +118,7 @@ def search_stream(fd, mode, compiled, raw_bytes, overlap_len, is_binary, is_heur
                     last_emitted_offset = match_offset
                     exact_hit_found = True
                     if mode == "hex":
-                        yield match_offset, buf[idx : idx + pat_len], (0, "", 0, 0, [], [])
+                        yield match_offset, buf[idx : idx + pat_len], (0, "", 0, 0, [], [], None)
                     else:
                         line_start = buf.rfind(b'\n', 0, idx)
                         line_start = 0 if line_start == -1 else line_start + 1
@@ -111,7 +132,7 @@ def search_stream(fd, mode, compiled, raw_bytes, overlap_len, is_binary, is_heur
                         line_no = 1 + total_newlines_before + (newlines_in_buf - newlines_in_overlap)
 
                         ctx_before, ctx_after = extract_context(buf, line_start, line_end, context_lines)
-                        yield match_offset, buf[idx : idx + pat_len], (line_no, full_line, col_s, col_e, ctx_before, ctx_after)
+                        yield match_offset, buf[idx : idx + pat_len], (line_no, full_line, col_s, col_e, ctx_before, ctx_after, None)
 
                 start = idx + 1
 
@@ -135,17 +156,17 @@ def search_stream(fd, mode, compiled, raw_bytes, overlap_len, is_binary, is_heur
                     line_no = 1 + total_newlines_before + (newlines_in_buf - newlines_in_overlap)
 
                     ctx_before, ctx_after = extract_context(buf, line_start, line_end, context_lines)
-                    yield match_offset, m.group(0), (line_no, full_line, col_s, col_e, ctx_before, ctx_after)
+                    yield match_offset, m.group(0), (line_no, full_line, col_s, col_e, ctx_before, ctx_after, None)
 
-        # Heuristic Fallback when no exact match found
         if is_heuristic and not exact_hit_found:
             h_matches = find_heuristic_matches(buf, raw_bytes, min_h_len, case_sensitive)
             for h_off, h_bytes, tot_len, sur_len in h_matches:
                 match_offset = buf_base_offset + h_off
                 if match_offset > last_emitted_offset:
                     last_emitted_offset = match_offset
+                    h_meta = {"matched": sur_len, "total": tot_len}
                     if mode == "hex":
-                        yield match_offset, h_bytes, (0, f"[Heuristic {sur_len}/{tot_len} bytes]", 0, 0, [], [])
+                        yield match_offset, h_bytes, (0, f"[Heuristic {sur_len}/{tot_len}]", 0, 0, [], [], h_meta)
                     else:
                         line_start = buf.rfind(b'\n', 0, h_off)
                         line_start = 0 if line_start == -1 else line_start + 1
@@ -157,7 +178,8 @@ def search_stream(fd, mode, compiled, raw_bytes, overlap_len, is_binary, is_heur
                         newlines_in_buf = buf[:h_off].count(b'\n')
                         newlines_in_overlap = overlap.count(b'\n')
                         line_no = 1 + total_newlines_before + (newlines_in_buf - newlines_in_overlap)
-                        yield match_offset, h_bytes, (line_no, f"[Heuristic {sur_len}/{tot_len}] {full_line}", col_s + len(f"[Heuristic {sur_len}/{tot_len}] "), col_e + len(f"[Heuristic {sur_len}/{tot_len}] "), [], [])
+                        tag_prefix = f"[Heuristic {sur_len}/{tot_len}] "
+                        yield match_offset, h_bytes, (line_no, f"{tag_prefix}{full_line}", col_s + len(tag_prefix), col_e + len(tag_prefix), [], [], h_meta)
 
         total_newlines_before += chunk.count(b'\n')
         if len(buf) >= overlap_size:

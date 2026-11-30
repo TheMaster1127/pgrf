@@ -25,7 +25,7 @@ def parse_hex_string(hex_input: str) -> bytes:
     except ValueError as e:
         raise MatcherError(f"Failed to parse hex: {e}")
 
-def compile_pattern(pattern_str: str, is_hex: bool, is_regex: bool, case_sensitive: bool):
+def compile_pattern(pattern_str: str, is_hex: bool, is_regex: bool, case_sensitive: bool, dotall: bool = False):
     """Returns (mode, compiled_matcher, raw_bytes, overlap_size)."""
     if is_hex:
         raw_bytes = parse_hex_string(pattern_str)
@@ -34,7 +34,9 @@ def compile_pattern(pattern_str: str, is_hex: bool, is_regex: bool, case_sensiti
     raw_bytes = pattern_str.encode('utf-8', errors='surrogateescape')
 
     if is_regex:
-        flags = re.DOTALL
+        flags = re.MULTILINE
+        if dotall:
+            flags |= re.DOTALL
         if not case_sensitive:
             flags |= re.IGNORECASE
         try:
@@ -46,7 +48,8 @@ def compile_pattern(pattern_str: str, is_hex: bool, is_regex: bool, case_sensiti
     if case_sensitive:
         return "bytes", raw_bytes, raw_bytes, len(raw_bytes)
 
-    rx = re.compile(re.escape(raw_bytes), re.IGNORECASE | re.DOTALL)
+    # Case-insensitive literal match
+    rx = re.compile(re.escape(raw_bytes), re.IGNORECASE)
     return "regex", rx, raw_bytes, len(raw_bytes)
 
 def is_binary_buffer(buf: bytes) -> bool:

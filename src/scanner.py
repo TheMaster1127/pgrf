@@ -1,5 +1,6 @@
 import os
 import fnmatch
+from src.ignore import init_ignore_rules, push_dir_ignore_rules, is_ignored
 import config
 
 def parse_size_string(size_str: str) -> int:
@@ -73,10 +74,11 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
                 include_files: list[str], exclude_files: list[str],
                 include_dirs: list[str], exclude_dirs: list[str],
                 extensions: list[str], min_size: int, max_size: int,
-                one_fs: bool = False):
+                one_fs: bool = False, respect_ignore_files: bool = True):
     if not os.path.exists(target_path):
         return
 
+    # Explicitly passed single file bypasses directory ignore rules
     if os.path.isfile(target_path):
         name = os.path.basename(target_path)
         if extensions:
@@ -98,6 +100,12 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
             return
         return
 
+    # Initialize .gitignore / .git/info/exclude rules once per pass if inside a git repo
+    git_root = None
+    initial_rules = []
+    if respect_ignore_files:
+        git_root, initial_rules = init_ignore_rules(target_path)
+
     root_dev = None
     if one_fs:
         try:
@@ -105,11 +113,11 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
         except OSError:
             pass
 
-    dirs_to_visit = [(os.path.abspath(target_path), 0)]
+    dirs_to_visit = [(os.path.abspath(target_path), 0, initial_rules)]
     visited_inodes = set()
 
     while dirs_to_visit:
-        current_dir, depth = dirs_to_visit.pop()
+        current_dir, depth, active_rules = dirs_to_visit.pop()
 
         try:
             dir_stat = os.stat(current_dir)
@@ -139,6 +147,9 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
                     except OSError:
                         continue
 
+                    if git_root and is_ignored(full_path, name, is_dir, active_rules):
+                        continue
+
                     if is_dir:
                         if should_exclude(name, full_path, exclude_dirs):
                             continue
@@ -147,9 +158,9 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
 
                         yield "dir", full_path, name, None
 
-                        # Fixed off-by-one: --nest 1 descends 1 level into subdirectories!
                         if recursive and (max_depth == 0 or depth < max_depth):
-                            subdirs.append((full_path, depth + 1))
+                            child_rules = push_dir_ignore_rules(full_path, active_rules) if git_root else active_rules
+                            subdirs.append((full_path, depth + 1, child_rules))
 
                     elif is_file:
                         if extensions:

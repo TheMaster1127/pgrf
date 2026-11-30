@@ -23,12 +23,13 @@ Written strictly in the **Python 3 Standard Library** (`python >= 3.10`), `pgrf`
 ## Key Features
 
 - **Unified Search Model:** Replaces both `grep` and `find` syntax with composable flags for targets, traversal, filters, and payloads.
-- **Case-Insensitive by Default:** Matches naturally out of the box. Use `-S` (`--case-sensitive`) when exact casing is required.
+- **Gitignore-Aware Inside Repositories:** Automatically respects `.gitignore` and `.git/info/exclude` inside `.git` repositories, worktrees, and submodules (use `--no-gitignore` to opt out), while leaving non-git directories completely unfiltered.
+- **Case-Insensitive by Default:** Matches naturally out of the box. Use `-S` (`--case-sensitive`) when exact casing is required, or `-I` (`--ignore-case`) to override `config.py`.
 - **Raw Hex & Binary Support:** Searches hexadecimal byte patterns (`-h`) with forgiving delimiter stripping (`0x`, spaces, commas, colons). Binary files are safely skipped by default unless `-b` or `-h` is active.
 - **Heuristic Partial Matching (`-H` / `-fh`):** Automatically falls back to sliding-window substring decay and Shannon entropy filtering to recover partially truncated or altered strings/bytes.
-- **Anti-Explosion Cutoff & `--slow` Pager:** Stops at **20 matches** by default with a dynamic expansion hint (`--max 25`). Use `--slow` to interactively step through matches 20 at a time with smart remaining-count detection.
-- **Smart Inward $\rightarrow$ Outward Cascade:** When a search finds zero matches in an interactive terminal, `pgrf` offers to expand into containing folders, descend into subfolders (`inward`), or step up parent directories (`outward`).
-- **Terminal-Safe & Pipe-Clean:** Automatically fits results to terminal width, expands tabs safely, sanitizes control characters, and strips all ANSI escape sequences when piped (e.g., into `wl-copy` or `jq`).
+- **Anti-Explosion Terminal Cutoff & Pipe Safety:** Stops at **20 matches** by default in interactive terminals with a dynamic expansion hint (`--max 25`), while lifting the cap automatically when piped (`| wl-copy`, `| jq`) or using `--count`. Use `--slow` to interactively step through matches 20 at a time.
+- **Smart Inward $\rightarrow$ Outward Cascade:** When a search finds zero matches in an interactive terminal, `pgrf` offers to expand into containing folders (`[Y/n]`), descend into subfolders (`[Y/n]`), or escalate to parent directories (`[y/N]`).
+- **Terminal-Safe & Pipe-Clean:** Automatically fits results to terminal width, expands tabs safely, sanitizes control characters, snaps UTF-8 slices to codepoint boundaries, and strips all ANSI escape sequences when piped.
 - **Multi-Core Scaling:** Dynamically scales worker processes across all logical CPU cores (`-j auto`) while keeping `Ctrl+C` termination instant and silent.
 
 ---
@@ -63,8 +64,11 @@ pgrf -f|-d [OPTIONS] [PATTERN] [PATH...]
 ## Quick Examples
 
 ```bash
-# Search literal text in current directory (case-insensitive, skips binaries)
+# Search literal text in current directory (case-insensitive, skips binaries & gitignored entries)
 pgrf "database_url"
+
+# Bypass .gitignore inside a repo to search build artifacts / ignored logs too
+pgrf -r --no-gitignore "TODO"
 
 # Recursive search restricted to Python and Rust files
 pgrf -r -ext py,rs "connect"
@@ -84,14 +88,14 @@ pgrf -r -H "parse_hex_strng_xyz" ~/projects
 # Find files by wildcard name recursively, excluding build directories
 pgrf -r -f "main*" -xd "__pycache__, .git, build"
 
-# Modern Python regex search with lookaheads
+# Modern Python regex search with lookaheads (line-oriented by default)
 pgrf -r -re "def [a-z0-9_]+(?=\()" src/
 
 # Read from standard input pipe
-cat app.log | pgrf -I "error" -
+cat app.log | pgrf "error" -
 
-# Pipe cleanly to clipboard (ANSI colors stripped automatically)
-pgrf "token" config.py | wl-copy
+# Pipe complete results cleanly to clipboard (20-cap lifted & ANSI stripped automatically)
+pgrf -r "TODO" src/ | wl-copy
 ```
 
 ---
@@ -103,8 +107,10 @@ pgrf "token" config.py | wl-copy
 | :--- | :--- | :--- |
 | `-s` | `--string` | Literal text search (default, case-insensitive). |
 | `-S` | `--case-sensitive` | Force strict case-sensitive matching. |
+| `-I` | `--ignore-case` | Force case-insensitive matching (useful if `CASE_SENSITIVE = True` in `config.py`). |
 | `-h` | `--hex` | Raw hexadecimal byte search (`0x`, spaces, commas ignored; auto-enables `-b`). |
-| `-re`, `-e`, `-E` | `--re`, `--regex` | Python 3 regular expression search (lookaheads, lookbehinds, backtracking). |
+| `-re`, `-e`, `-E` | `--re`, `--regex` | Python 3 regular expression search (`re.MULTILINE` by default, ASCII byte classes). |
+| — | `--dotall` | Enable `re.DOTALL` so `.` matches newlines in regex mode. |
 | `-H`, `-fh` | `--heuristic` | Enable heuristic sliding-window partial match discovery on exact-match miss. |
 | — | `--heuristic-min-len <N>` | Minimum surviving byte fragment length for `-H` (default: `4`). |
 
@@ -117,10 +123,12 @@ pgrf "token" config.py | wl-copy
 ### Scope & Traversal
 | Flag | Long Flag | Description |
 | :--- | :--- | :--- |
-| `-r` | `--recursive` | Recursively descend into subdirectories. |
+| `-r` | `--recursive` | Recursively descend into subdirectories (does not follow symlinks). |
 | `--nest <N>` | `--max-depth <N>` | Restrict recursion depth (`--nest 1` descends 1 level into subfolders). |
 | `--dot` | — | Include hidden files and directories (names starting with `.`). |
 | `--no-dot` | — | Ignore hidden files and directories (default). |
+| — | `--gitignore` | Force `.gitignore` filtering even if `RESPECT_IGNORE_FILES = False` in `config.py`. |
+| — | `--no-gitignore` | Disable `.gitignore` filtering and scan ignored files/folders raw. |
 | `-xdev` | `--one-file-system` | Do not cross filesystem mount boundaries. |
 
 ### Filtering & Pruning
@@ -139,17 +147,17 @@ pgrf "token" config.py | wl-copy
 ### Flow Control & Output
 | Flag | Long Flag | Description |
 | :--- | :--- | :--- |
-| `-m <N>` | `--max <N>` | Maximum hits before pausing (default: `20`). |
-| `-a` | `--all` | Disable match limit and show all matches. |
+| `-m <N>` | `--max <N>` | Explicit match cap. Prints `stderr` warning if scan truncates early (`2>/dev/null` to silence). Default is `20` in TTY and unlimited in pipes. |
+| `-a` | `--all` | Disable match limit in interactive terminals and show all matches. |
 | — | `--slow` | Interactive step-paging every 20 matches. |
 | `-j <N>` | `--threads <N>` | Set worker process pool size (default: `auto`). |
-| `-v` | `--verbose` | Time-throttled diagnostic logs (`%d-%m-%Y %H:%M:%S`) to `stderr`. |
-| `-q` | `--quiet` | Scripting mode (`path:line` or `path:0xoffset`, no colors, no prompts). |
+| `-v` | `--verbose` | Time-throttled diagnostic logs (`%d-%m-%Y %H:%M:%S`) to `stderr`, including active `.git` root status. |
+| `-q` | `--quiet` | Scripting mode (`path:line` or `path:0xoffset`, no colors, no interactive prompts). |
 | `-c` | `--color` | Force ANSI colors even when piped. |
 | — | `--no-color` | Strip all ANSI colors unconditionally. |
 | — | `--offset` | Print hexadecimal byte offsets instead of line numbers. |
 | `-C <N>` | `--context <N>` | Show `N` lines of context before and after each match. |
-| — | `--count` | Print only the total global count of matches. |
+| — | `--count` | Print only the total global count of matches (bypasses `-m` and 20-cap unconditionally). |
 | — | `--json` | Emit newline-delimited JSON (`NDJSON`) records. |
 | — | `--help` | Display the quick-start reference. |
 
@@ -157,7 +165,7 @@ pgrf "token" config.py | wl-copy
 
 ## Configuration (`config.py`)
 
-`pgrf` uses a native Python configuration file (`config.py`) located directly in the project root. You can edit default thread counts, match limits, extension aliases, ANSI colors, and timestamp formats directly in Python without managing external dotfile parsers.
+`pgrf` uses a native Python configuration file (`config.py`) located directly inside the cloned project root (`install.sh` points `~/.local/bin/pgrf` directly to that directory). You can edit default thread counts, match limits, default case sensitivity, `.gitignore` behavior, extension aliases, ANSI colors, and timestamp formats directly in Python.
 
 CLI flags always override values set in `config.py`.
 
@@ -167,7 +175,7 @@ CLI flags always override values set in `config.py`.
 
 | Code | Meaning |
 | :---: | :--- |
-| `0` | Success — one or more matches found (or `--help` / `--count` completed). |
+| `0` | Success — one or more matches found (or `--help` / `--count` completed). *Note: exit `0` does not guarantee full traversal when `-m` explicitly caps the run; when `-m` truncates, a single-line warning is written to `stderr`.* |
 | `1` | No matches found. |
 | `2` | Invalid arguments, mutually exclusive flags, or malformed hex/regex syntax. |
 | `130` | Clean termination via `Ctrl+C` (`SIGINT`). |
@@ -176,7 +184,7 @@ CLI flags always override values set in `config.py`.
 
 ## Documentation
 
-For an exhaustive breakdown of internal architecture, the 4-layer model, heuristic mathematics, VFS optimizations, and advanced workflows, see **[DOCS.md](DOCS.md)**.
+For an exhaustive breakdown of internal architecture, the 4-layer model, `.gitignore` grammar rules, NDJSON schema, heuristic mathematics, VFS optimizations, and advanced workflows, see **[DOCS.md](DOCS.md)**.
 
 ---
 

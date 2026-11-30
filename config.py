@@ -15,6 +15,7 @@ BINARY_PROBE_SIZE = 1024        # Check first 1KB for null bytes
 
 # --- TRAVERSAL DEFAULTS ---
 IGNORE_HIDDEN = True            # Prune dotfiles and dotdirs by default (toggle via --dot)
+RESPECT_IGNORE_FILES = True     # Respect .gitignore & .git/info/exclude inside git repos (--no-gitignore to opt out)
 CROSS_FILESYSTEMS = False       # Do not cross mount boundaries by default (-xdev)
 
 # --- PRESENTATION & FORMATTING ---
