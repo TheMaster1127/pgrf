@@ -25,25 +25,25 @@ This document serves as the exhaustive reference for `pgrf`—covering its ortho
 
 ```text
 pgrf/
-├── pgrf              # Executable launcher; sets sys.path and installs kernel-level SIGINT handler
-├── config.py         # Python-native configuration constants and extension aliases
-├── install.sh        # Installs global executable wrapper into ~/.local/bin/pgrf
+├── pgrf                    # Executable launcher; sets sys.path and installs kernel-level SIGINT handler
+├── config.py               # Python-native configuration constants and extension aliases
+├── install.sh              # Installs global executable wrapper into ~/.local/bin/pgrf
 ├── tests/
-│   ├── test_pgrf.py  # Pure-stdlib unittest boundary & interaction regression suite
-│   ├── test_exhaustive.py
-│   └── test_combinations.py
+│   ├── test_pgrf.py        # Core boundary & regression tests
+│   ├── test_exhaustive.py  # 1,600+ fuzzing tests (hex permutations, UTF-8 bounds, chunk splits)
+│   └── test_combinations.py# 400+ combinatorial matrix assertions across all flag/scope permutations
 └── src/
-    ├── __init__.py   # Package marker
-    ├── cli.py        # Argument parser, flag validation, and quick-start help renderer
-    ├── main.py       # High-level orchestration, disambiguation, and Inward/Outward loop
-    ├── engine.py     # Multi-core ProcessPoolExecutor dispatcher, batching, --slow & deduplication
-    ├── scanner.py    # os.scandir() d_type walker, inode loop guard, O_NOATIME, size/ext filters
-    ├── ignore.py     # Pure-Python gitignore & gitdir/commondir info/exclude compiler
-    ├── stream.py     # 1 MiB chunked reader, overlap tails, UTF-8 edge snapping, newline counter
-    ├── matcher.py    # Forgiving hex normalizer, regex compiler, and null-byte binary detector
-    ├── heuristic.py  # Bidirectional sliding-window decay and Shannon entropy noise filter
-    ├── terminal.py   # TTY/pipe detection, tab expansion, wide-char sizing, path truncation
-    └── outward.py    # Relative path formatting and interactive cascade prompts
+    ├── __init__.py         # Package marker
+    ├── cli.py              # Argument parser, flag validation, and quick-start help renderer
+    ├── main.py             # High-level orchestration, disambiguation, and Inward/Outward loop
+    ├── engine.py           # Multi-core ProcessPoolExecutor dispatcher, batching, --slow & deduplication
+    ├── scanner.py          # os.scandir() d_type walker, inode loop guard, O_NOATIME, size/ext filters
+    ├── ignore.py           # Pure-Python gitignore & gitdir/commondir info/exclude compiler
+    ├── stream.py           # 1 MiB chunked reader, overlap tails, UTF-8 edge snapping, newline counter
+    ├── matcher.py          # Forgiving hex normalizer, regex compiler, and null-byte binary detector
+    ├── heuristic.py        # Bidirectional sliding-window decay and Shannon entropy noise filter
+    ├── terminal.py         # TTY/pipe detection, tab expansion, wide-char sizing, path truncation
+    └── outward.py          # Relative path formatting and interactive cascade prompts
 ```
 
 ---
@@ -103,6 +103,7 @@ By default, `pgrf` inspects the first `1,024` bytes (`config.BINARY_PROBE_SIZE`)
 ### 3.5 Note for Users Coming from `grep`
 - `-h` means **hex search** (not help — use `--help`, though bare `pgrf -h` prints help).
 - `-b` means **binary scan** (not byte-offset — use `--offset`).
+- `-l --count` emits a single global integer representing the total count of **unique matching files** (diverging cleanly from `grep -l -c` which prints per-file count lines).
 - `-e` and `-E` map to **Python regex** (same as `-re`).
 - `-v` means **verbose logging** to `stderr` (use `-V` for invert match).
 - `-x` means **exclude** files (matching companion conventions), not exact line match.
@@ -238,12 +239,10 @@ Case-insensitive, supports decimals (floored to bytes), and defaults to raw byte
 - `B`: $1$ byte · `K`/`KB`/`KiB`: $1,024$ · `M`/`MB`/`MiB`: $1,048,576$ · `G`/`GB`/`GiB`: $1,073,741,824$ · `T`/`TB`/`TiB`: $1,099,511,627,776$
 
 ### Extensions (`-ext`, `--ext`)
-Accepts spaces or commas, with or without leading dots, case-insensitive, plus `config.py` aliases (`web`, `c`, `python`, `rust`).
+Accepts spaces or commas, with or without leading dots, case-insensitive. Leading dots (`-ext .c`) match that literal extension only; bare names (`-ext c`) expand `config.EXT_ALIASES` (`web`, `c`, `python`, `rust`).
 
 ### Include / Exclude Patterns (`-i`, `-x`, `-id`, `-xd`)
 Uses POSIX shell wildcards (`*`, `?`, `[seq]`, `[!seq]`) matched against both **entry name** and **full path**. Comma-separated or repeatable.
-
-Note: leading dots like -ext .c match literally while bare alias names like -ext c expand config.EXT_ALIASES
 
 ---
 

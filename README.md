@@ -15,7 +15,7 @@ Written strictly in the **Python 3 Standard Library** (`python >= 3.10`), `pgrf`
 5. [CLI Options Reference](#cli-options-reference)
 6. [Configuration (`config.py`)](#configuration-configpy)
 7. [Exit Codes](#exit-codes)
-8. [Tests](#tests)
+8. [Automated Test Suite](#automated-test-suite)
 9. [Documentation](#documentation)
 10. [License](#license)
 
@@ -23,15 +23,16 @@ Written strictly in the **Python 3 Standard Library** (`python >= 3.10`), `pgrf`
 
 ## Key Features
 
-- **Unified Search Model:** Replaces both `grep` and `find` syntax with composable flags for targets, traversal, filters, and payloads.
-- **Gitignore-Aware Inside Repositories:** Automatically respects `.gitignore` and `.git/info/exclude` inside `.git` repositories, worktrees, and submodules (use `--no-gitignore` to opt out), while leaving non-git directories completely unfiltered.
+- **Unified Search Model:** Replaces both `grep` and `find` syntax with composable layers for targets, traversal, filters, and payloads.
+- **Gitignore-Aware Inside Repositories:** Automatically respects `.gitignore` and `.git/info/exclude` inside standard `.git` repositories, worktrees (`gitdir:` / `commondir`), and submodules (use `--no-gitignore` to opt out and scan raw), while leaving non-git directories completely unfiltered.
 - **Case-Insensitive by Default:** Matches naturally out of the box. Use `-S` (`--case-sensitive`) when exact casing is required, or `-I` (`--ignore-case`) to override `config.py`.
-- **Raw Hex & Binary Support:** Searches hexadecimal byte patterns (`-h`) with forgiving delimiter stripping (`0x`, spaces, commas, colons). Binary files are safely skipped by default unless `-b` or `-h` is active.
+- **Raw Hex & Binary Support:** Searches hexadecimal byte patterns (`-h`) with forgiving delimiter stripping (`0x`, spaces, commas, colons). Binary files are safely skipped by default unless `-b` or `-h` is active. Bare `pgrf -h` displays help.
+- **Files-With-Matches (`-l`):** Quickly list only unique file paths containing matches, early-breaking on hit #1 per file for maximum speed.
 - **Heuristic Partial Matching (`-H` / `-fh`):** Automatically falls back to sliding-window substring decay and Shannon entropy filtering to recover partially truncated or altered strings/bytes.
-- **Anti-Explosion Terminal Cutoff & Pipe Safety:** Stops at **20 matches** by default in interactive terminals with a dynamic expansion hint (`--max 25`), while lifting the cap automatically when piped (`| wl-copy`, `| jq`) or using `--count`. Use `--slow` to interactively step through matches 20 at a time.
+- **Anti-Explosion Terminal Cutoff & Pipe Safety:** Stops at **20 matches** by default in interactive terminals with a dynamic expansion hint (`--max 25`), while lifting the cap automatically when piped (`| wl-copy`, `| jq`) or using `--count`. Use `--slow` to interactively step through matches 20 at a time with exact remaining-count detection.
 - **Smart Inward $\rightarrow$ Outward Cascade:** When a search finds zero matches in an interactive terminal, `pgrf` offers to expand into containing folders (`[Y/n]`), descend into subfolders (`[Y/n]`), or escalate to parent directories (`[y/N]`).
 - **Terminal-Safe & Pipe-Clean:** Automatically fits results to terminal width, expands tabs safely, sanitizes control characters, snaps UTF-8 slices to codepoint boundaries, and strips all ANSI escape sequences when piped.
-- **Multi-Core Scaling:** Dynamically scales worker processes across all logical CPU cores (`-j auto`) while keeping `Ctrl+C` termination instant and silent.
+- **Multi-Core Scaling:** Dynamically scales worker processes across all logical CPU cores (`-j auto`) while keeping `Ctrl+C` termination instant and silent via kernel-level `SIGINT` handling.
 
 ---
 
@@ -56,7 +57,7 @@ This installs `pgrf` into `~/.local/bin/pgrf`, making it available globally from
 
 ```bash
 pgrf [OPTIONS] <PATTERN> [PATH...]
-pgrf -f|-d [OPTIONS] [PATTERN] [PATH...]
+pgrf -f|-d|-l [OPTIONS] [PATTERN] [PATH...]
 ```
 *(Running bare `pgrf` or `pgrf -h` prints the built-in quick-start reference.)*
 
@@ -114,7 +115,7 @@ pgrf -r "TODO" src/ | wl-copy
 | `-I` | `--ignore-case` | Force case-insensitive matching (useful if `CASE_SENSITIVE = True` in `config.py`). |
 | `-h` | `--hex` | Raw hexadecimal byte search (`0x`, spaces, commas ignored; auto-enables `-b`). Bare `pgrf -h` prints help. |
 | `-re`, `-e`, `-E` | `--re`, `--regex` | Python 3 regular expression search (`re.MULTILINE` by default, ASCII byte classes). |
-| — | `--dotall` | Enable `re.DOTALL` so `.` matches newlines (4096-byte chunk overlap limit). |
+| — | `--dotall` | Enable `re.DOTALL` so `.` matches newlines (4,096-byte chunk overlap limit). |
 | `-H`, `-fh` | `--heuristic` | Enable heuristic sliding-window partial match discovery on exact-match miss. |
 | — | `--heuristic-min-len <N>` | Minimum surviving byte fragment length for `-H` (default: `4`). |
 
@@ -123,7 +124,7 @@ pgrf -r "TODO" src/ | wl-copy
 | :--- | :--- | :--- |
 | `-f` | `--files` | Target regular files (name-only listing when used without `-s`/`-h`/`-re`/`-l`). |
 | `-d` | `--dirs`, `--directories` | Target directories (or emit parent directories containing hits when paired with `-s`/`-h`). |
-| `-l` | `--files-with-matches` | Print only paths of matching files (once per file; ignores `--offset`). |
+| `-l` | `--files-with-matches` | Print only paths of matching files (once per file; early-breaks on hit #1; ignores `--offset`). |
 
 ### Scope & Traversal
 | Flag | Long Flag | Description |
@@ -139,7 +140,7 @@ pgrf -r "TODO" src/ | wl-copy
 ### Filtering & Pruning
 | Flag | Long Flag | Description |
 | :--- | :--- | :--- |
-| `-ext` | `--ext <EXTS>` | Filter by extension (e.g., `py,rs`, `.png .jpg`, or aliases like `web`, `c`). |
+| `-ext` | `--ext <EXTS>` | Filter by extension (e.g., `py,rs`, `.png .jpg`, or aliases like `web`, `c`). Leading dot matches literal extension. |
 | `-x` | `--exclude <PAT>` | Exclude files matching shell wildcard patterns (comma-separated or repeatable). |
 | `-i` | `--include <PAT>` | Include only files matching wildcard patterns. |
 | `-xd` | `--exclude-dir <PAT>` | Prune matching directories completely from traversal. |
@@ -158,11 +159,11 @@ pgrf -r "TODO" src/ | wl-copy
 | `-j <N>` | `--threads <N>` | Set worker process pool size (default: `auto`). |
 | `-v` | `--verbose` | Time-throttled diagnostic logs (`%d-%m-%Y %H:%M:%S`) to `stderr`, including active `.git` root status. |
 | `-q` | `--quiet` | Scripting mode (`path:line` or `path:0xoffset`, no colors, no interactive prompts). |
-| `-c` | `--color` | Force ANSI colors even when piped. |
+| `-c` | `--color` | Force ANSI colors even when piping. |
 | — | `--no-color` | Strip all ANSI colors unconditionally. |
 | — | `--offset` | Print hexadecimal byte offsets instead of line numbers. |
 | `-C <N>` | `--context <N>` | Show `N` lines of context before and after each match. |
-| — | `--count` | Print only the total global count of matches (or matching files when paired with `-l`; warns on `stderr` and overrides `-m`). |
+| — | `--count` | Print only the total global count of matches (or matching files with `-l`; warns on `stderr` and overrides `-m`). |
 | — | `--json` | Emit newline-delimited JSON (`NDJSON`) records. |
 | — | `--help` | Display the quick-start reference. |
 
@@ -187,9 +188,9 @@ CLI flags always override values set in `config.py`.
 
 ---
 
-## Tests
+## Automated Test Suite
 
-Run the zero-dependency standard-library test suite from the project root:
+Run the 2,000+ pure standard-library test suite from the project root:
 ```bash
 python3 -m unittest discover -s tests -v
 ```
