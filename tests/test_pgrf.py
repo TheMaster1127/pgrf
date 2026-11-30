@@ -43,7 +43,6 @@ class TestHexParser(unittest.TestCase):
 
 class TestUTF8BoundarySnapping(unittest.TestCase):
     def test_mid_codepoint_edges_produce_no_replacement_char(self):
-        # 4-byte emoji at win_start boundary; 3-byte curly quote at win_end boundary
         prefix = b"a" * 600 + "🔥".encode("utf-8") + b"b" * 511
         needle = b"MATCH"
         suffix = b"c" * 511 + "“".encode("utf-8") + b"d" * 600
@@ -57,13 +56,10 @@ class TestUTF8BoundarySnapping(unittest.TestCase):
 
 class TestHeuristicAndEntropyGate(unittest.TestCase):
     def test_entropy_0_2_boundary(self):
-        # 10 bytes with counts (6, 1, 2, 1) -> entropy ~0.1963 < 0.2 (rejected)
         low = b"aaaaaabccd"
         self.assertLess(calculate_entropy(low), 0.2)
-        # Pin window size to 10 via min_len=10 so 9-byte sub-slices aren't tested
         self.assertEqual(find_heuristic_matches(b"xx" + low + b"xx", b"a" + low, min_len=10), [])
 
-        # 10 bytes with counts (5, 3, 1, 1) -> entropy ~0.2107 >= 0.2 (accepted)
         high = b"aaaaabbbcd"
         self.assertGreaterEqual(calculate_entropy(high), 0.2)
         hits = find_heuristic_matches(b"xx" + high + b"xx", b"a" + high, min_len=10)
@@ -83,7 +79,7 @@ class TestHeuristicAndEntropyGate(unittest.TestCase):
 
 class TestDotallOverlapCeiling(unittest.TestCase):
     def test_dotall_4096_hits_and_4097_misses(self):
-        chunk = config.CHUNK_SIZE  # 1,048,576 bytes
+        chunk = config.CHUNK_SIZE
         rx_mode, rx, raw, overlap_len = compile_pattern("START.*END", False, True, True, dotall=True)
         self.assertEqual(overlap_len, 4096)
 
@@ -117,7 +113,6 @@ class TestMultiChunkLineNumbersAndDedup(unittest.TestCase):
     def test_line_numbers_stay_accurate_across_1mib_chunk_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
             fpath = os.path.join(tmp, "big.txt")
-            # 60,000 lines * 20 bytes = 1.2 MB (crosses 1 MiB chunk boundary)
             with open(fpath, "wb") as f:
                 f.write(b"filler filler line\n" * 60000)
                 f.write(b"TARGET_NEEDLE_HERE\n")
@@ -128,14 +123,12 @@ class TestMultiChunkLineNumbersAndDedup(unittest.TestCase):
 
     def test_proximity_dedup_on_short_lines_vs_single_line_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            # 1) Same word twice on a short line (< 120 bytes apart) -> emitted ONCE
             f_short = os.path.join(tmp, "short.txt")
             with open(f_short, "w") as f:
                 f.write("needle = check(needle)\n")
             res1 = run_pgrf(["needle", f_short])
             self.assertEqual(len(res1.stdout.strip().splitlines()), 1)
 
-            # 2) Same word twice on a 1-line file (>= 120 bytes apart) -> emitted TWICE
             f_long = os.path.join(tmp, "minified.json")
             with open(f_long, "w") as f:
                 f.write("needle" + ("x" * 200) + "needle")
@@ -229,13 +222,11 @@ class TestCliAndLFlagInteractions(unittest.TestCase):
             with open(fpath, "w") as f:
                 f.write("needle\n" * 35)
 
-            # Piped execution lifts default 20-cap automatically
             res_all = run_pgrf(["needle", fpath])
             self.assertEqual(res_all.returncode, 0)
             self.assertEqual(len(res_all.stdout.strip().splitlines()), 35)
             self.assertEqual(res_all.stderr, "")
 
-            # Explicit -m 5 stops at 5 and warns to stderr
             res_cap = run_pgrf(["-m", "5", "needle", fpath])
             self.assertEqual(res_cap.returncode, 0)
             self.assertEqual(len(res_cap.stdout.strip().splitlines()), 5)
@@ -252,29 +243,33 @@ class TestCliAndLFlagInteractions(unittest.TestCase):
             f1 = os.path.join(tmp, "a.txt")
             f2 = os.path.join(tmp, "b.txt")
             f3 = os.path.join(tmp, "c.txt")
+            f_tail = os.path.join(tmp, "tail_match.txt")
             with open(f1, "w") as f:
                 f.write("needle one\nneedle two\n")
             with open(f2, "w") as f:
                 f.write("needle three\n")
             with open(f3, "w") as f:
                 f.write("nothing here\n")
+            with open(f_tail, "wb") as f:
+                f.write(b"x" * 100000 + b"needle\n")
 
             res = run_pgrf(["-l", "--offset", "needle", tmp])
             self.assertEqual(res.returncode, 0)
             lines = sorted(res.stdout.strip().splitlines())
-            self.assertEqual(lines, sorted([f1, f2]))
+            self.assertEqual(lines, sorted([f1, f2, f_tail]))
 
             res_json = run_pgrf(["-l", "--json", "needle", tmp])
             records = [json.loads(line) for line in res_json.stdout.strip().splitlines()]
-            self.assertEqual(len(records), 2)
+            self.assertEqual(len(records), 3)
             for r in records:
                 self.assertEqual(r["type"], "file")
-                self.assertEqual(r["match_type"], "content")
+                self.assertEqual(r["match_type"], "exact")
                 self.assertNotIn("line", r)
 
             res_cnt = run_pgrf(["-l", "--count", "needle", tmp])
-            self.assertEqual(res_cnt.stdout.strip(), "2")
+            self.assertEqual(res_cnt.stdout.strip(), "3")
 
+            # Asserts -l -V scans to EOF and disqualifies tail_match.txt, emitting strictly f3
             res_inv = run_pgrf(["-l", "-V", "needle", tmp])
             self.assertEqual(res_inv.stdout.strip(), f3)
 

@@ -107,10 +107,8 @@ for (_p_name, _p_flags, _pat, _expect_hit), (_o_name, _o_flags), (_t_name, _t_fl
         def _test(self):
             rc, out, err = run_pgrf_inproc(sf + tf + of + pf + [pat, self.fixture_dir])
 
-            # 1. Misses (e.g. strict case mismatch)
             if not exp_hit:
                 if o_name in ("count", "files_with_matches_count"):
-                    # Documented contract: --count always exits 0 and prints "0" on zero hits
                     self.assertEqual(rc, 0)
                     self.assertEqual(out.strip(), "0")
                 elif o_name == "invert":
@@ -120,7 +118,6 @@ for (_p_name, _p_flags, _pat, _expect_hit), (_o_name, _o_flags), (_t_name, _t_fl
                     self.assertEqual(out.strip(), "")
                 return
 
-            # 2. Invert mode (-V)
             if o_name == "invert":
                 if s_name == "cur":
                     self.assertIn(rc, (0, 1))
@@ -130,7 +127,6 @@ for (_p_name, _p_flags, _pat, _expect_hit), (_o_name, _o_flags), (_t_name, _t_fl
                     self.assertNotIn("top.py", out)
                 return
 
-            # 3. Regular hits must exit 0
             self.assertEqual(rc, 0, f"Expected rc=0, got {rc}. Err: {err}")
 
             expected_files = 1 if s_name == "cur" else (3 if s_name == "rec_dot" else 2)
@@ -152,6 +148,11 @@ for (_p_name, _p_flags, _pat, _expect_hit), (_o_name, _o_flags), (_t_name, _t_fl
                 for line in out.strip().splitlines():
                     rec = json.loads(line)
                     self.assertIn("path", rec)
+
+            elif o_name == "files_with_matches_json":
+                for line in out.strip().splitlines():
+                    rec = json.loads(line)
+                    self.assertEqual(rec["match_type"], "exact")
 
             elif o_name == "default":
                 if p_name == "hex":

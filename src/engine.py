@@ -38,8 +38,6 @@ def scan_file_worker(task):
             fd, mode, compiled, raw_bytes, overlap_len, binary, heuristic, min_h_len, case_sensitive, context_lines
         ):
             hits.append((offset, matched_data, ctx_info))
-            # Note: For -V (invert), breaking on hit #1 fails fast; non-matching files still scan to EOF.
-            # For -l (files-with-matches) and -d (dir-as-match), breaking on hit #1 succeeds fast.
             if early_break:
                 break
     finally:
@@ -174,7 +172,7 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                     h_meta = hits[0][2][6]
                     rec = {
                         "type": "file",
-                        "match_type": "heuristic" if h_meta else "content",
+                        "match_type": "heuristic" if h_meta else "exact",
                         "path": f_path
                     }
                     if h_meta:

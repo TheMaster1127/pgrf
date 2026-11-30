@@ -66,6 +66,8 @@ Rather than forcing complex expression trees, every query composes across four i
 | `-d` + Pattern *(no `-s`/`-h`/`-re`)* | Directory Names | Matches directory names. |
 | `-f -d` + Pattern *(no `-s`/`-h`/`-re`)* | File & Dir Names | Emits both matching files and matching directories. |
 | `-l` + Pattern | **Files-With-Matches** | Searches file contents and emits each matching file path once (early-breaks per file on hit #1; ignores `--offset`). |
+| `-l -f` + Pattern | **Files-With-Matches** | Redundant agreement; behaves identically to `-l`. |
+| `-l -d` | *(Error)* | Mutually exclusive; exits `2` (`use -d -s for directory-as-match`). |
 | `-d -s "TEXT"` / `-d -h "HEX"` | **Directory-as-Match** | Searches file contents, emits **containing parent directory** once per folder. |
 | `-f -d -s "TEXT"` | **Union Mode** | Emits `[DIR] /path/` header alongside individual file match lines (or file paths with `-l`). |
 | `-V` (`--invert`) + Pattern | Negative Filter | Emits file paths that do **not** contain the pattern anywhere (`-l -V` behaves identically to `-V`, scanning non-matching files to EOF). |
@@ -103,7 +105,7 @@ By default, `pgrf` inspects the first `1,024` bytes (`config.BINARY_PROBE_SIZE`)
 ### 3.5 Note for Users Coming from `grep`
 - `-h` means **hex search** (not help — use `--help`, though bare `pgrf -h` prints help).
 - `-b` means **binary scan** (not byte-offset — use `--offset`).
-- `-l --count` emits a single global integer representing the total count of **unique matching files** (diverging cleanly from `grep -l -c` which prints per-file count lines).
+- `-l --count` emits a single global integer representing the total count of **unique matching files** (diverging from GNU `grep -l -c` where `-l` suppresses the count entirely to print filenames).
 - `-e` and `-E` map to **Python regex** (same as `-re`).
 - `-v` means **verbose logging** to `stderr` (use `-V` for invert match).
 - `-x` means **exclude** files (matching companion conventions), not exact line match.
@@ -200,7 +202,7 @@ When `--json` is passed, each record is a single-line JSON object. `"line"` is `
 | **Text / Hex Exact Hit** | `{"type": "match", "match_type": "exact", "path": str, "line": int \| null, "offset": int, "match": str}` |
 | **Heuristic Hit (`-H`)** | Same as above, with `"match_type": "heuristic"`, `"heuristic_matched_bytes": int`, `"heuristic_total_bytes": int` |
 | **Context (`-C <N>`)** | Adds `"context_before": [str, ...]`, `"context_after": [str, ...]` to match records |
-| **Files-With-Matches (`-l`)** | `{"type": "file", "match_type": "content" \| "heuristic", "path": str}` *(adds heuristic byte counts if heuristic)* |
+| **Files-With-Matches (`-l`)** | `{"type": "file", "match_type": "exact" \| "heuristic", "path": str}` *(adds heuristic byte counts if heuristic)* |
 | **Dir-as-Match (`-d -s`)** | `{"type": "dir", "match_type": "exact", "path": str, "triggered_by": str}` |
 | **Name-Only (`-f` / `-d`)** | `{"type": "file" \| "dir", "match_type": "name", "path": str}` |
 | **Invert (`-V`)** | `{"type": "file", "match_type": "invert", "path": str}` |
