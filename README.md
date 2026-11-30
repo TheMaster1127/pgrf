@@ -15,8 +15,9 @@ Written strictly in the **Python 3 Standard Library** (`python >= 3.10`), `pgrf`
 5. [CLI Options Reference](#cli-options-reference)
 6. [Configuration (`config.py`)](#configuration-configpy)
 7. [Exit Codes](#exit-codes)
-8. [Documentation](#documentation)
-9. [License](#license)
+8. [Tests](#tests)
+9. [Documentation](#documentation)
+10. [License](#license)
 
 ---
 
@@ -42,7 +43,7 @@ Written strictly in the **Python 3 Standard Library** (`python >= 3.10`), `pgrf`
 
 ### Quick Install
 ```bash
-git clone https://github.com/yourusername/pgrf.git
+git clone https://github.com/TheMaster1127/pgrf.git
 cd pgrf
 chmod +x install.sh
 ./install.sh
@@ -57,7 +58,7 @@ This installs `pgrf` into `~/.local/bin/pgrf`, making it available globally from
 pgrf [OPTIONS] <PATTERN> [PATH...]
 pgrf -f|-d [OPTIONS] [PATTERN] [PATH...]
 ```
-*(Running `pgrf` with no arguments prints the built-in quick-start reference.)*
+*(Running bare `pgrf` or `pgrf -h` prints the built-in quick-start reference.)*
 
 ---
 
@@ -66,6 +67,9 @@ pgrf -f|-d [OPTIONS] [PATTERN] [PATH...]
 ```bash
 # Search literal text in current directory (case-insensitive, skips binaries & gitignored entries)
 pgrf "database_url"
+
+# Print only unique file paths containing a match
+pgrf -r -l "database_url"
 
 # Bypass .gitignore inside a repo to search build artifacts / ignored logs too
 pgrf -r --no-gitignore "TODO"
@@ -108,17 +112,18 @@ pgrf -r "TODO" src/ | wl-copy
 | `-s` | `--string` | Literal text search (default, case-insensitive). |
 | `-S` | `--case-sensitive` | Force strict case-sensitive matching. |
 | `-I` | `--ignore-case` | Force case-insensitive matching (useful if `CASE_SENSITIVE = True` in `config.py`). |
-| `-h` | `--hex` | Raw hexadecimal byte search (`0x`, spaces, commas ignored; auto-enables `-b`). |
+| `-h` | `--hex` | Raw hexadecimal byte search (`0x`, spaces, commas ignored; auto-enables `-b`). Bare `pgrf -h` prints help. |
 | `-re`, `-e`, `-E` | `--re`, `--regex` | Python 3 regular expression search (`re.MULTILINE` by default, ASCII byte classes). |
-| — | `--dotall` | Enable `re.DOTALL` so `.` matches newlines in regex mode. |
+| — | `--dotall` | Enable `re.DOTALL` so `.` matches newlines (4096-byte chunk overlap limit). |
 | `-H`, `-fh` | `--heuristic` | Enable heuristic sliding-window partial match discovery on exact-match miss. |
 | — | `--heuristic-min-len <N>` | Minimum surviving byte fragment length for `-H` (default: `4`). |
 
 ### Target Selection Layer
 | Flag | Long Flag | Description |
 | :--- | :--- | :--- |
-| `-f` | `--files` | Target regular files (name-only listing when used without `-s`/`-h`/`-re`). |
+| `-f` | `--files` | Target regular files (name-only listing when used without `-s`/`-h`/`-re`/`-l`). |
 | `-d` | `--dirs`, `--directories` | Target directories (or emit parent directories containing hits when paired with `-s`/`-h`). |
+| `-l` | `--files-with-matches` | Print only paths of matching files (once per file; ignores `--offset`). |
 
 ### Scope & Traversal
 | Flag | Long Flag | Description |
@@ -157,7 +162,7 @@ pgrf -r "TODO" src/ | wl-copy
 | — | `--no-color` | Strip all ANSI colors unconditionally. |
 | — | `--offset` | Print hexadecimal byte offsets instead of line numbers. |
 | `-C <N>` | `--context <N>` | Show `N` lines of context before and after each match. |
-| — | `--count` | Print only the total global count of matches (bypasses `-m` and 20-cap unconditionally). |
+| — | `--count` | Print only the total global count of matches (or matching files when paired with `-l`; warns on `stderr` and overrides `-m`). |
 | — | `--json` | Emit newline-delimited JSON (`NDJSON`) records. |
 | — | `--help` | Display the quick-start reference. |
 
@@ -179,6 +184,15 @@ CLI flags always override values set in `config.py`.
 | `1` | No matches found. |
 | `2` | Invalid arguments, mutually exclusive flags, or malformed hex/regex syntax. |
 | `130` | Clean termination via `Ctrl+C` (`SIGINT`). |
+
+---
+
+## Tests
+
+Run the zero-dependency standard-library test suite from the project root:
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ---
 

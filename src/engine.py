@@ -8,7 +8,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from src.scanner import scan_target, open_file_safely
 from src.ignore import find_git_root
 from src.stream import search_stream
-from src.terminal import is_interactive, format_text_match, format_hex_match, colorize
+from src.terminal import is_interactive, is_tty, sanitize_terminal_text, format_text_match, format_hex_match, colorize
 import config
 
 def worker_init():
@@ -27,7 +27,7 @@ def matches_filename(name: str, pattern: str) -> bool:
     return pattern.lower() in name.lower()
 
 def scan_file_worker(task):
-    path, mode, compiled, raw_bytes, overlap_len, binary, heuristic, min_h_len, case_sensitive, invert, context_lines = task
+    path, mode, compiled, raw_bytes, overlap_len, binary, heuristic, min_h_len, case_sensitive, invert, context_lines, early_break = task
     fd = open_file_safely(path)
     if fd is None:
         return path, []
@@ -38,7 +38,9 @@ def scan_file_worker(task):
             fd, mode, compiled, raw_bytes, overlap_len, binary, heuristic, min_h_len, case_sensitive, context_lines
         ):
             hits.append((offset, matched_data, ctx_info))
-            if invert:
+            # Note: For -V (invert), breaking on hit #1 fails fast; non-matching files still scan to EOF.
+            # For -l (files-with-matches) and -d (dir-as-match), breaking on hit #1 succeeds fast.
+            if early_break:
                 break
     finally:
         os.close(fd)
@@ -156,6 +158,42 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                 return False, True
             return True, False
 
+        if args.files_with_matches:
+            if args.dirs and args.files:
+                parent_dir = os.path.dirname(f_path)
+                if parent_dir not in matched_dirs:
+                    matched_dirs.add(parent_dir)
+                    if not args.count and not args.quiet:
+                        if args.json:
+                            sys.stdout.write(json.dumps({"type": "dir", "match_type": "exact", "path": parent_dir, "triggered_by": f_path}) + "\n")
+                        else:
+                            sys.stdout.write(colorize(f"[DIR]  {parent_dir}/\n", config.HINT_COLOR, args.color, args.no_color))
+            matches_found += 1
+            if not args.count:
+                if args.json:
+                    h_meta = hits[0][2][6]
+                    rec = {
+                        "type": "file",
+                        "match_type": "heuristic" if h_meta else "content",
+                        "path": f_path
+                    }
+                    if h_meta:
+                        rec["heuristic_matched_bytes"] = h_meta["matched"]
+                        rec["heuristic_total_bytes"] = h_meta["total"]
+                    sys.stdout.write(json.dumps(rec) + "\n")
+                else:
+                    sys.stdout.write(f"{f_path}\n")
+                sys.stdout.flush()
+            if args.slow and matches_found % args.max_matches == 0:
+                rem = None
+                if is_final_batch and pending_futures is not None and all(f.done() for f in pending_futures):
+                    rem = sum(1 for f in pending_futures if len(f.result()[1]) > 0)
+                if not prompt_slow_step(matches_found, args.max_matches, rem):
+                    return False, False
+            elif not args.all and not args.slow and matches_found >= args.max_matches:
+                return False, True
+            return True, False
+
         if args.dirs and args.files:
             parent_dir = os.path.dirname(f_path)
             if parent_dir not in matched_dirs:
@@ -201,12 +239,14 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
                 else:
                     if not args.quiet:
                         for pl in ctx_b:
-                            sys.stdout.write(colorize(f"  | {pl}\n", config.RESET_COLOR, args.color, args.no_color))
+                            safe_pl = sanitize_terminal_text(pl) if is_tty() else pl
+                            sys.stdout.write(colorize(f"  | {safe_pl}\n", config.RESET_COLOR, args.color, args.no_color))
                     tag = offset if args.offset else line_no
                     sys.stdout.write(format_text_match(f_path, tag, line_text, col_s, col_e, args.color, args.no_color, is_offset=args.offset, quiet=args.quiet) + "\n")
                     if not args.quiet:
                         for nl in ctx_a:
-                            sys.stdout.write(colorize(f"  | {nl}\n", config.RESET_COLOR, args.color, args.no_color))
+                            safe_nl = sanitize_terminal_text(nl) if is_tty() else nl
+                            sys.stdout.write(colorize(f"  | {safe_nl}\n", config.RESET_COLOR, args.color, args.no_color))
                 sys.stdout.flush()
 
             if args.slow and matches_found % args.max_matches == 0:
@@ -223,13 +263,21 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
 
         return True, False
 
+    early_break = args.invert or args.files_with_matches or (args.dirs and not args.files)
+
     if root_dir == "-":
         if args.verbose:
             log_verbose("Reading payload from standard input (<stdin>)...")
-        hits = list(search_stream(
+        hits = []
+        for item in search_stream(
             sys.stdin.fileno(), mode, compiled, raw_bytes, overlap_len,
             True, args.heuristic, args.heuristic_min_len, args.case_sensitive, args.context
-        ))
+        ):
+            hits.append(item)
+            if early_break:
+                break
+        if args.invert:
+            hits = [(0, b"", (0, "", 0, 0, [], [], None))] if len(hits) == 0 else []
         _, halted_by_cap = emit_file_results("<stdin>", hits, is_final_batch=True)
         return matches_found, 1, halted_by_cap
 
@@ -308,7 +356,7 @@ def execute_search_pass(args, root_dir, mode, compiled, raw_bytes, overlap_len,
             batch_tasks.append((
                 path, mode, compiled, raw_bytes, overlap_len,
                 args.binary or args.hex, args.heuristic, args.heuristic_min_len,
-                args.case_sensitive, args.invert, args.context
+                args.case_sensitive, args.invert, args.context, early_break
             ))
 
             if len(batch_tasks) >= batch_size:

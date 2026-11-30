@@ -22,7 +22,6 @@ def strip_ansi(text: str) -> str:
     return ANSI_ESCAPE_RE.sub('', text)
 
 def visual_width(text: str) -> int:
-    """Accounts for double-width East Asian chars and emojis."""
     w = 0
     for c in text:
         if unicodedata.east_asian_width(c) in ('W', 'F'):
@@ -32,7 +31,6 @@ def visual_width(text: str) -> int:
     return w
 
 def sanitize_terminal_text(text: str) -> str:
-    """Replaces tabs with 4 spaces and strips dangerous terminal control chars (\x00-\x1f, \x7f)."""
     out = []
     for c in text:
         if c == '\t':
@@ -51,7 +49,6 @@ def colorize(text: str, color_code: str, force_color: bool = False, no_color: bo
     return text
 
 def truncate_line_with_match(line: str, match_start: int, match_end: int, max_cols: int) -> tuple[str, int, int]:
-    """Centers long lines around the match window, accounting for wide Unicode columns."""
     if visual_width(line) <= max_cols:
         return line, match_start, match_end
 
@@ -60,14 +57,12 @@ def truncate_line_with_match(line: str, match_start: int, match_end: int, max_co
     available_cols = max(6, max_cols - match_vlen - 4)
     half_cols = available_cols // 2
 
-    # Expand left
     start_idx = match_start
     cols_left = 0
     while start_idx > 0 and cols_left < half_cols:
         start_idx -= 1
         cols_left += 2 if unicodedata.east_asian_width(line[start_idx]) in ('W', 'F') else 1
 
-    # Expand right
     end_idx = match_end
     cols_right = 0
     while end_idx < len(line) and cols_right < half_cols:
@@ -95,7 +90,6 @@ def format_text_match(path: str, line_no: int, line_text: str, match_start: int,
     if not is_tty() and not force_color:
         return f"{path}:{tag}:{line_clean}"
 
-    # Sanitize before calculating offsets so tab expansion and control bytes stay aligned
     p_before = sanitize_terminal_text(line_clean[:match_start])
     p_match_raw = sanitize_terminal_text(line_clean[match_start:match_end])
     p_after = sanitize_terminal_text(line_clean[match_end:])
@@ -106,14 +100,17 @@ def format_text_match(path: str, line_no: int, line_text: str, match_start: int,
 
     width = get_terminal_width()
 
-    # If the file path itself consumes almost the entire terminal width, truncate path from the left
     display_path = path
-    max_path_cols = max(20, width - len(tag) - 35)
+    if width >= 55:
+        max_path_cols = max(20, width - len(tag) - 35)
+    else:
+        max_path_cols = max(10, width - len(tag) - 20)
+
     if len(display_path) > max_path_cols:
         display_path = "…" + display_path[-(max_path_cols - 1):]
 
     prefix_str = f"{display_path}:{tag}: "
-    available_width = max(15, width - len(prefix_str) - 3)
+    available_width = max(6, width - visual_width(prefix_str) - 3)
 
     truncated, m_start, m_end = truncate_line_with_match(full_expanded, new_m_start, new_m_end, available_width)
 

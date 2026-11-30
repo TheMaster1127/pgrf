@@ -4,7 +4,7 @@ import json
 from src.cli import build_parser, print_quick_help
 from src.matcher import compile_pattern, MatcherError
 from src.scanner import parse_size_string, parse_extensions
-from src.engine import execute_search_pass, log_verbose
+from src.engine import execute_search_pass
 from src.terminal import colorize, is_tty
 from src.outward import (
     prompt_file_to_folder, prompt_inward_step, prompt_outward_step, has_subdirectories
@@ -13,6 +13,10 @@ import config
 
 def main():
     if len(sys.argv) == 1:
+        print_quick_help()
+        return 0
+
+    if len(sys.argv) == 2 and sys.argv[1] == "-h":
         print_quick_help()
         return 0
 
@@ -40,6 +44,10 @@ def main():
         sys.stderr.write("pgrf error: Cannot combine --gitignore and --no-gitignore.\n")
         return 2
 
+    if args.files_with_matches and args.dirs and not args.files:
+        sys.stderr.write("pgrf error: Cannot combine -l (--files-with-matches) with -d (directory-only mode).\n")
+        return 2
+
     if args.opt_no_gitignore:
         respect_ignore_files = False
     elif args.opt_gitignore:
@@ -54,8 +62,8 @@ def main():
 
     explicit_max = args.max_matches is not None
     if args.count:
-        if args.verbose and explicit_max:
-            log_verbose("Note: --count overrides -m/--max to return the full global count.")
+        if explicit_max:
+            sys.stderr.write("pgrf: --count ignores -m/--max; counting all matches\n")
         args.all = True
         args.max_matches = 0
     elif args.max_matches is None:
@@ -65,10 +73,19 @@ def main():
         else:
             args.max_matches = config.DEFAULT_MAX_MATCHES
 
-    has_content_flag = args.string or args.hex or args.regex or args.heuristic
-    if not has_content_flag and args.pattern and not args.paths:
-        if (args.files or args.dirs) and (os.path.exists(args.pattern) or "/" in args.pattern):
-            args.paths = [args.pattern]
+    # Recognize -S, -I, and -l as content indicators so `pgrf -S -d "ALPHA"` searches content!
+    has_content_flag = (
+        args.string or args.hex or args.regex or args.heuristic or
+        args.files_with_matches or args.case_sensitive or args.ignore_case
+    )
+
+    if not has_content_flag and args.pattern and (args.files or args.dirs):
+        if not args.paths:
+            if os.path.isdir(args.pattern) or "/" in args.pattern:
+                args.paths = [args.pattern]
+                args.pattern = None
+        elif os.path.isdir(args.pattern) and all(os.path.isdir(p) for p in args.paths):
+            args.paths = [args.pattern] + args.paths
             args.pattern = None
 
     is_name_search_only = False
@@ -108,6 +125,10 @@ def main():
     dot_files = args.dot if args.dot else (False if args.no_dot else not config.IGNORE_HIDDEN)
 
     current_paths = args.paths if args.paths else ["."]
+
+    if args.dirs and "-" in current_paths:
+        sys.stderr.write("pgrf error: Cannot use -d (directory mode) with standard input (-).\n")
+        return 2
 
     while True:
         total_global_hits = 0

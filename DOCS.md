@@ -28,13 +28,17 @@ pgrf/
 ├── pgrf              # Executable launcher; sets sys.path and installs kernel-level SIGINT handler
 ├── config.py         # Python-native configuration constants and extension aliases
 ├── install.sh        # Installs global executable wrapper into ~/.local/bin/pgrf
+├── tests/
+│   ├── test_pgrf.py  # Pure-stdlib unittest boundary & interaction regression suite
+│   ├── test_exhaustive.py
+│   └── test_combinations.py
 └── src/
     ├── __init__.py   # Package marker
     ├── cli.py        # Argument parser, flag validation, and quick-start help renderer
     ├── main.py       # High-level orchestration, disambiguation, and Inward/Outward loop
     ├── engine.py     # Multi-core ProcessPoolExecutor dispatcher, batching, --slow & deduplication
     ├── scanner.py    # os.scandir() d_type walker, inode loop guard, O_NOATIME, size/ext filters
-    ├── ignore.py     # Pure-Python gitignore & .git/info/exclude rule compiler and matcher
+    ├── ignore.py     # Pure-Python gitignore & gitdir/commondir info/exclude compiler
     ├── stream.py     # 1 MiB chunked reader, overlap tails, UTF-8 edge snapping, newline counter
     ├── matcher.py    # Forgiving hex normalizer, regex compiler, and null-byte binary detector
     ├── heuristic.py  # Bidirectional sliding-window decay and Shannon entropy noise filter
@@ -50,7 +54,7 @@ Rather than forcing complex expression trees, every query composes across four i
 
 ```text
 [1. Traversal] ──► [2. Filter] ──► [3. Target] ──► [4. Payload]
-  (-r, --nest)      (-ext, -x)      (-f, -d)      (-s, -h, -re, -H)
+  (-r, --nest)      (-ext, -x)      (-f, -d, -l)   (-s, -h, -re, -H)
 ```
 
 ### Target Layer Composition Matrix
@@ -58,12 +62,13 @@ Rather than forcing complex expression trees, every query composes across four i
 | Flags | Target Evaluated | Behavior |
 | :--- | :--- | :--- |
 | *(None)* + Pattern | File Contents | Searches file contents (case-insensitive text, skips binaries). |
-| `-f` + Pattern *(no `-s`/`-h`/`-re`)* | File Names | Matches file names using wildcards (`*`, `?`, `[]`) or substrings. |
+| `-f` + Pattern *(no `-s`/`-h`/`-re`/`-l`)* | File Names | Matches file names using wildcards (`*`, `?`, `[]`) or substrings. |
 | `-d` + Pattern *(no `-s`/`-h`/`-re`)* | Directory Names | Matches directory names. |
 | `-f -d` + Pattern *(no `-s`/`-h`/`-re`)* | File & Dir Names | Emits both matching files and matching directories. |
+| `-l` + Pattern | **Files-With-Matches** | Searches file contents and emits each matching file path once (early-breaks per file on hit #1; ignores `--offset`). |
 | `-d -s "TEXT"` / `-d -h "HEX"` | **Directory-as-Match** | Searches file contents, emits **containing parent directory** once per folder. |
-| `-f -d -s "TEXT"` | **Union Mode** | Emits `[DIR] /path/` header alongside individual file match lines. |
-| `-V` (`--invert`) + Pattern | Negative Filter | Emits file paths that do **not** contain the pattern anywhere. |
+| `-f -d -s "TEXT"` | **Union Mode** | Emits `[DIR] /path/` header alongside individual file match lines (or file paths with `-l`). |
+| `-V` (`--invert`) + Pattern | Negative Filter | Emits file paths that do **not** contain the pattern anywhere (`-l -V` behaves identically to `-V`, scanning non-matching files to EOF). |
 
 ### Smart Path vs. Pattern Disambiguation
 If structural flags (`-f` or `-d`) are passed with a single positional argument that resolves to an existing directory or contains `/` (e.g., `pgrf -d ~/Projects`), `pgrf` recognizes the argument as `[PATH]` rather than a search pattern and lists all matching entries inside that path.
@@ -83,20 +88,21 @@ Similarly, passing filter flags (`-ext`, `--min-size`, `--max-size`, `-i`, `-x`)
 The hex parser accepts arbitrary formatting conventions and normalizes them into immutable `bytes`:
 - Strips `0x`, `0X`, and `\x` prefixes.
 - Strips spaces, commas, tabs, colons, and newlines.
+- **Bare `pgrf -h`:** Running `pgrf -h` with no other arguments prints quick help cleanly (`exit 0`). Passing `-h` with invalid hex still fails with `exit 2`.
 - **Automatic Binary Scanning:** Passing `-h` implicitly enables `-b` (`--binary`).
-- **Clean Error Reporting:** Odd lengths or invalid characters (e.g., `0x7G`) fail immediately with a single-line human diagnostic rather than a Python stack trace.
 
 ### 3.3 Regular Expression Mode (`-re`, `-e`, `-E`, `--regex`)
 - Backed by Python's `re` engine compiled directly over byte streams with `re.MULTILINE` by default (plus `re.IGNORECASE` unless `-S` is supplied).
 - **Line-Oriented by Default:** `^` and `$` match individual line boundaries, and `.` does **not** cross newlines unless `--dotall` is passed.
 - **Byte-Mode Caveat:** Because regex runs over raw byte buffers, character classes such as `\d`, `\w`, and `\s` are ASCII-only. Use explicit byte ranges (e.g., `[^\x00-\x7F]`) when matching arbitrary non-ASCII UTF-8 bytes.
-- Enforces a **4,096-byte chunk overlap tail** so multi-byte or regex matches crossing 1 MiB chunk boundaries are preserved accurately.
+- **Chunk-Overlap Limit (`4,096` bytes):** Regex patterns use a `4,096`-byte overlap window across 1 MiB read chunks. In `--dotall` mode (or single very long lines), regex matches spanning strictly more than `4,096` bytes across a 1 MiB chunk boundary will not match.
 
 ### 3.4 Binary Detection (`-b`)
 By default, `pgrf` inspects the first `1,024` bytes (`config.BINARY_PROBE_SIZE`) of every regular file. If a null byte (`0x00`) is detected, the file is silently skipped. Passing `-b` disables this probe so executables, archives, and disk images are scanned cleanly.
 
 ### 3.5 Note for Users Coming from `grep`
-- `-h` means **hex search** (not help — use `--help`).
+- `-h` means **hex search** (not help — use `--help`, though bare `pgrf -h` prints help).
+- `-b` means **binary scan** (not byte-offset — use `--offset`).
 - `-e` and `-E` map to **Python regex** (same as `-re`).
 - `-v` means **verbose logging** to `stderr` (use `-V` for invert match).
 - `-x` means **exclude** files (matching companion conventions), not exact line match.
@@ -151,7 +157,7 @@ In non-interactive pipelines or scripts, prompts are completely skipped and `pgr
 
 ### 5.2 Anti-Explosion Limit & Explicit `-m` Truncation Signal
 - **Interactive TTY Default:** Stops at **20 matches** (`config.DEFAULT_MAX_MATCHES`) and prints `[--max reached] Showing 20 matches. Use --all, or --max 25 to expand.`
-- **Automatic `--count` Precedence:** `--count` always overrides `-m`/`--max` and unconditionally enables `--all` so counts always reflect the true global total (when `-v` is active, a diagnostic notes the override).
+- **Automatic `--count` Precedence:** `--count` unconditionally enables `--all` to return the true global total (or total matching files when paired with `-l`, consistent with `-d -s --count` and `-V --count`). If `-m`/`--max` was also explicitly passed alongside `--count`, `pgrf` emits an unconditional one-line diagnostic to `stderr`: `pgrf: --count ignores -m/--max; counting all matches`.
 - **Automatic Pipe Lift:** When `stdout` is piped (`not isatty()`) and `-m` was not explicitly passed, the 20-cap is lifted automatically so pipelines never truncate silently.
 - **Explicit `-m <N>` Truncation Contract:** If the user explicitly passes `-m <N>` (without `--count`) and the run halts early on the cap, `pgrf` exits `0` and writes a single diagnostic line to `stderr`:
   ```text
@@ -186,17 +192,18 @@ Once traversal completes onto the final batch and background workers have draine
   - Suppresses all interactive prompts and `[--max reached]` footers.
 
 ### 6.2 Structured NDJSON Schema (`--json`)
-When `--json` is passed, each record is a single-line JSON object:
+When `--json` is passed, each record is a single-line JSON object. `"line"` is `null` exclusively in `-h` (hex) mode; in all text/regex modes (including with `--offset`), `"line"` is a 1-based integer. Path-only target modes (`-l`, `-f`, `-V`) omit `"line"` and `"offset"`.
 
 | Mode | Emitted JSON Fields |
 | :--- | :--- |
 | **Text / Hex Exact Hit** | `{"type": "match", "match_type": "exact", "path": str, "line": int \| null, "offset": int, "match": str}` |
 | **Heuristic Hit (`-H`)** | Same as above, with `"match_type": "heuristic"`, `"heuristic_matched_bytes": int`, `"heuristic_total_bytes": int` |
 | **Context (`-C <N>`)** | Adds `"context_before": [str, ...]`, `"context_after": [str, ...]` to match records |
+| **Files-With-Matches (`-l`)** | `{"type": "file", "match_type": "content" \| "heuristic", "path": str}` *(adds heuristic byte counts if heuristic)* |
 | **Dir-as-Match (`-d -s`)** | `{"type": "dir", "match_type": "exact", "path": str, "triggered_by": str}` |
 | **Name-Only (`-f` / `-d`)** | `{"type": "file" \| "dir", "match_type": "name", "path": str}` |
 | **Invert (`-V`)** | `{"type": "file", "match_type": "invert", "path": str}` |
-| **Count (`--count --json`)** | `{"count": int}` |
+| **Count (`--count --json`)** | `{"count": int}` *(counts matching files when paired with `-l`)* |
 
 ---
 
@@ -236,6 +243,8 @@ Accepts spaces or commas, with or without leading dots, case-insensitive, plus `
 ### Include / Exclude Patterns (`-i`, `-x`, `-id`, `-xd`)
 Uses POSIX shell wildcards (`*`, `?`, `[seq]`, `[!seq]`) matched against both **entry name** and **full path**. Comma-separated or repeatable.
 
+Note: leading dots like -ext .c match literally while bare alias names like -ext c expand config.EXT_ALIASES
+
 ---
 
 ## 9. Configuration Reference (`config.py`)
@@ -263,6 +272,12 @@ Uses POSIX shell wildcards (`*`, `?`, `[seq]`, `[!seq]`) matched against both **
 ```bash
 # Search current dir (case-insensitive, skips binaries & gitignored dirs e.g. node_modules/ when ignored by .gitignore)
 pgrf -r "TODO"
+
+# Print only unique file paths containing matches (stops scanning each file at hit #1)
+pgrf -r -l "TODO"
+
+# Count how many distinct files contain matches
+pgrf -r -l --count "TODO"
 
 # Opt out of .gitignore inside a repo to scan ignored build outputs / logs / caches too
 pgrf -r --no-gitignore "TODO"

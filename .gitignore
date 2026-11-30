@@ -1,5 +1,6 @@
 # Python bytecode & cache
 __pycache__/
+tests/__pycache__
 *.py[cod]
 *$py.class
 *.pyo

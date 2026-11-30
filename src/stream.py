@@ -58,7 +58,7 @@ def extract_context(buf: bytes, line_start: int, line_end: int, context_lines: i
             break
         prev_nl = buf.rfind(b'\n', 0, cur)
         s = 0 if prev_nl == -1 else prev_nl + 1
-        before.append(buf[s:cur].decode('utf-8', errors='replace')[:256])
+        before.append(buf[s:cur].decode('utf-8', errors='replace').rstrip("\r")[:256])
         cur = prev_nl
     ctx_before = list(reversed(before))
 
@@ -72,7 +72,7 @@ def extract_context(buf: bytes, line_start: int, line_end: int, context_lines: i
             break
         next_nl = buf.find(b'\n', s)
         e = len(buf) if next_nl == -1 else next_nl
-        after.append(buf[s:e].decode('utf-8', errors='replace')[:256])
+        after.append(buf[s:e].decode('utf-8', errors='replace').rstrip("\r")[:256])
         cur_after = e
     ctx_after = after
 
@@ -178,8 +178,9 @@ def search_stream(fd, mode, compiled, raw_bytes, overlap_len, is_binary, is_heur
                         newlines_in_buf = buf[:h_off].count(b'\n')
                         newlines_in_overlap = overlap.count(b'\n')
                         line_no = 1 + total_newlines_before + (newlines_in_buf - newlines_in_overlap)
+                        ctx_before, ctx_after = extract_context(buf, line_start, line_end, context_lines)
                         tag_prefix = f"[Heuristic {sur_len}/{tot_len}] "
-                        yield match_offset, h_bytes, (line_no, f"{tag_prefix}{full_line}", col_s + len(tag_prefix), col_e + len(tag_prefix), [], [], h_meta)
+                        yield match_offset, h_bytes, (line_no, f"{tag_prefix}{full_line}", col_s + len(tag_prefix), col_e + len(tag_prefix), ctx_before, ctx_after, h_meta)
 
         total_newlines_before += chunk.count(b'\n')
         if len(buf) >= overlap_size:

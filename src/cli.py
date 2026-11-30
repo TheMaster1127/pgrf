@@ -12,55 +12,56 @@ def print_quick_help():
   pgrf -f|-d [OPTIONS] [PATTERN] [PATH...]
 
 {colorize("Search & Payload Layer:", config.HINT_COLOR)}
-  -s, --string            Literal text search (default, case-insensitive)
-  -S, --case-sensitive    Force strict case-sensitive matching
-  -I, --ignore-case       Force case-insensitive matching (overrides config.py)
-  -h, --hex               Search raw hex bytes (e.g. "0x7F 45", "DEADBEEF")
-  -re, -e, -E             Python regular expression search (multiline by default)
-  --dotall                Allow '.' in regex to match newlines
-  -H, -fh                 Heuristic search (recovers partial surviving bytes)
+  -s, --string                Literal text search (default, case-insensitive)
+  -S, --case-sensitive        Force strict case-sensitive matching
+  -I, --ignore-case           Force case-insensitive matching (overrides config.py)
+  -h, --hex                   Search raw hex bytes (e.g. "0x7F 45", "DEADBEEF")
+  -re, -e, -E                 Python regular expression search (multiline by default)
+  --dotall                    Allow '.' in regex to match newlines (4096B chunk overlap)
+  -H, -fh                     Heuristic search (recovers partial surviving bytes)
 
 {colorize("Target Layer (What to emit):", config.HINT_COLOR)}
-  -f, --files             Match regular files (default)
-  -d, --dirs              Match directories (or dirs containing hits with -s/-h)
-  -f -d                   Match both files and directories
+  -f, --files                 Match regular files (default)
+  -d, --dirs                  Match directories (or dirs containing hits with -s/-h)
+  -f -d                       Match both files and directories
+  -l, --files-with-matches    Print only paths of files containing matches
 
 {colorize("Scope & Traversal Layer:", config.HINT_COLOR)}
-  -r, --recursive         Traverse subdirectories recursively
-  --nest <INT>            Max recursion depth (e.g. --nest 2)
-  --dot                   Include hidden files & directories
-  --no-dot                Ignore hidden files & directories (default)
-  --gitignore             Respect .gitignore & .git/info/exclude (default inside git repos)
-  --no-gitignore          Ignore .gitignore rules and scan repo files raw
-  -xdev                   Do not cross filesystem mount boundaries
+  -r, --recursive             Traverse subdirectories recursively
+  --nest <INT>                Max recursion depth (e.g. --nest 2)
+  --dot                       Include hidden files & directories
+  --no-dot                    Ignore hidden files & directories (default)
+  --gitignore                 Respect .gitignore & .git/info/exclude (default inside git repos)
+  --no-gitignore              Ignore .gitignore rules and scan repo files raw
+  -xdev                       Do not cross filesystem mount boundaries
 
 {colorize("Filtering & Pruning Layer:", config.HINT_COLOR)}
-  -ext <ext,ext>          Filter by extension (e.g. -ext py,rs or -ext "png jpg")
-  -x <pattern>            Exclude files matching wildcard (e.g. -x "*.log")
-  -i <pattern>            Include only files matching wildcard (e.g. -i "*.py")
-  -xd <pattern>           Exclude directories (e.g. -xd "__pycache__, .git")
-  -id <pattern>           Include only directories matching pattern
-  -b, --binary            Search binary files too (skipped by default)
-  --min-size <SIZE>       Skip files smaller than SIZE (e.g. 10k, 1.5mb, 2g)
-  --max-size <SIZE>       Skip files larger than SIZE
-  -V, --invert            Invert match (find files that do NOT contain pattern)
+  -ext <ext,ext>              Filter by extension (e.g. -ext py,rs or -ext "png jpg")
+  -x <pattern>                Exclude files matching wildcard (e.g. -x "*.log")
+  -i <pattern>                Include only files matching wildcard (e.g. -i "*.py")
+  -xd <pattern>               Exclude directories (e.g. -xd "__pycache__, .git")
+  -id <pattern>               Include only directories matching pattern
+  -b, --binary                Search binary files too (skipped by default)
+  --min-size <SIZE>           Skip files smaller than SIZE (e.g. 10k, 1.5mb, 2g)
+  --max-size <SIZE>           Skip files larger than SIZE
+  -V, --invert                Invert match (find files that do NOT contain pattern)
 
 {colorize("Limit & Paging Layer:", config.HINT_COLOR)}
-  -m, --max <INT>         Stop after INT matches (default: 20 in terminal; unlimited in pipes)
-  -a, --all               Show all matches (no limit)
-  --slow                  Step through matches 20-by-20 interactively
-  -j, --threads <INT>     Set worker threads (default: auto)
+  -m, --max <INT>             Stop after INT matches (default: 20 in terminal; unlimited in pipes)
+  -a, --all                   Show all matches (no limit)
+  --slow                      Step through matches 20-by-20 interactively
+  -j, --threads <INT>         Set worker threads (default: auto)
 
 {colorize("Output & Presentation:", config.HINT_COLOR)}
-  -v, --verbose           Real-time diagnostic logs to stderr
-  -q, --quiet             Scripting mode (raw paths/offsets, no color)
-  -c, --color             Force color output even when piping
-  --no-color              Disable color completely
-  --offset                Show byte offset instead of line number
-  -C, --context <INT>     Show context lines before and after matches
-  --count                 Output total match count only
-  --json                  Emit newline-delimited JSON (NDJSON)
-  --help                  Show this manual
+  -v, --verbose               Real-time diagnostic logs to stderr
+  -q, --quiet                 Scripting mode (raw paths/offsets, no color)
+  -c, --color                 Force color output even when piping
+  --no-color                  Disable color completely
+  --offset                    Show byte offset instead of line number
+  -C, --context <INT>         Show context lines before and after matches
+  --count                     Output total match count only
+  --json                      Emit newline-delimited JSON (NDJSON)
+  --help                      Show this manual
 """
     sys.stdout.write(help_text)
     sys.stdout.flush()
@@ -89,6 +90,7 @@ def build_parser():
     # Target Selection
     parser.add_argument("-f", "--files", action="store_true")
     parser.add_argument("-d", "--dirs", "--directories", action="store_true", dest="dirs")
+    parser.add_argument("-l", "--files-with-matches", action="store_true", dest="files_with_matches")
 
     # Scope & Traversal
     parser.add_argument("-r", "--recursive", action="store_true")

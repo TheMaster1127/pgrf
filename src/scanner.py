@@ -23,6 +23,9 @@ def parse_size_string(size_str: str) -> int:
             unit_part = s[i:]
             break
 
+    if not num_part or (unit_part and unit_part not in units):
+        return 0
+
     try:
         val = float(num_part)
         mult = units.get(unit_part, 1)
@@ -36,12 +39,23 @@ def parse_extensions(ext_input: str) -> list[str]:
     cleaned = ext_input.replace(",", " ")
     tokens = cleaned.split()
     exts = []
+    seen = set()
     for t in tokens:
-        clean_ext = t.strip().lstrip('.').lower()
-        if clean_ext in config.EXT_ALIASES:
-            exts.extend(config.EXT_ALIASES[clean_ext])
-        elif clean_ext:
-            exts.append(clean_ext)
+        stripped = t.strip()
+        had_dot = stripped.startswith('.')
+        clean_ext = stripped.lstrip('.').lower()
+        if not clean_ext:
+            continue
+        # Only expand aliases (e.g. 'c', 'web') when no explicit leading dot was typed
+        if not had_dot and clean_ext in config.EXT_ALIASES:
+            for item in config.EXT_ALIASES[clean_ext]:
+                if item not in seen:
+                    seen.add(item)
+                    exts.append(item)
+        else:
+            if clean_ext not in seen:
+                seen.add(clean_ext)
+                exts.append(clean_ext)
     return exts
 
 def should_exclude(name: str, full_path: str, exclude_patterns: list[str]) -> bool:
@@ -78,7 +92,6 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
     if not os.path.exists(target_path):
         return
 
-    # Explicitly passed single file bypasses directory ignore rules
     if os.path.isfile(target_path):
         name = os.path.basename(target_path)
         if extensions:
@@ -100,7 +113,6 @@ def scan_target(target_path: str, recursive: bool, max_depth: int, dot_files: bo
             return
         return
 
-    # Initialize .gitignore / .git/info/exclude rules once per pass if inside a git repo
     git_root = None
     initial_rules = []
     if respect_ignore_files:
